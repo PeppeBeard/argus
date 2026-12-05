@@ -104,6 +104,10 @@ CSS = """
 .lr-msg.err .lr-bub { border-color:var(--purple); color:rgba(240,205,211,.85); }
 .lr-msg.brief .lr-bub { border-left:2px solid var(--pink); }
 .lr-bub b { color:var(--pink); font-weight:bold; }
+/* hotfix: message text is selectable/copyable (the rail no longer redraws
+   under an active selection, see lrRender) */
+.lr-bub, .lr-alt, .lr-vg, .lr-sys { user-select:text; -webkit-user-select:text; cursor:text; }
+.lr-bub::selection, .lr-alt::selection, .lr-vg::selection, .lr-bub *::selection { background:rgba(255,0,60,.45); color:#fff; }
 .lr-st, .lr-meta { font-size:8px; letter-spacing:.5px; color:var(--dim); margin:2px 3px 0 3px; }
 .lr-st.fail { color:var(--yellow); }
 .lr-dots i { width:4px; height:4px; border-radius:50%; background:var(--red);
@@ -229,6 +233,19 @@ function lrWhen(ts){
                                      : 'time unknown (timestamps arrive with the next board restart)';
   var d = new Date(ts * 1000);
   return d.toLocaleDateString() + ' ' + d.toLocaleTimeString() + '  (' + lrAgo(ts) + ')';
+}
+function lrHm(ts){   /* short stamp under a message: 14:05, or Dec 5 14:05 */
+  if(ts == null) return '';
+  var d = new Date(ts * 1000), t = d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+  return d.toDateString() === new Date().toDateString() ? t
+       : d.toLocaleDateString([], {month:'short', day:'numeric'}) + ' ' + t;
+}
+/* true while the user is selecting (or holds a selection) in the rail body:
+   lrRender must not swap innerHTML then, or the selection vanishes */
+function lrSelecting(body){
+  if(LR.mdown) return true;
+  var sel = window.getSelection && window.getSelection();
+  return !!(sel && !sel.isCollapsed && sel.rangeCount && body.contains(sel.anchorNode));
 }
 function lrRange(a, b){
   if(a == null && b == null) return lrWhen(null);
@@ -518,6 +535,10 @@ function lrRender(jump){
   if(LR.tab === 'chat') h = lrRenderChat();
   else if(LR.tab === 'alerts') h = lrRenderAlerts(act);
   else h = lrRenderJobs();
+  if(!jump && body.__lrHtml === h) return;            /* nothing changed */
+  if(!jump && lrSelecting(body)){ LR.deferred = true; return; }
+  LR.deferred = false;
+  body.__lrHtml = h;
   body.innerHTML = h;
   if(LR.tab === 'chat' && (jump || atBottom)) body.scrollTop = body.scrollHeight;
   else if(jump) body.scrollTop = 0;
@@ -549,11 +570,12 @@ function lrRenderChat(){
       var st = m.st === 'sending' ? 'sending...' : m.st === 'sent' ? '&#10003; delivered' : '&#10005; not delivered';
       h += '<div class="lr-msg me" title="' + lrAttr(lrWhen(m.ts) + (m.detail ? '\n' + m.detail : '')) + '">'
          + '<div class="lr-bub">' + lrEsc(m.text) + '</div>'
-         + '<div class="lr-st' + (m.st === 'failed' ? ' fail' : '') + '">' + st
+         + '<div class="lr-st' + (m.st === 'failed' ? ' fail' : '') + '">' + (m.ts != null ? lrHm(m.ts) + ' · ' : '') + st
          + (m.st === 'failed' && m.detail ? ': ' + lrEsc(m.detail) : '') + '</div></div>';
       continue;
     }
     var meta = [];
+    if(m.ts != null && !m.busy) meta.push(lrHm(m.ts));
     if(m.tools) meta.push('checked ' + lrEsc(m.tools));
     if(m.meta) meta.push(lrEsc(m.meta));
     var txt = m.busy && !m.text ? '' : lrEsc(m.text || '');
@@ -795,6 +817,19 @@ window.__lrTimer = setInterval(function(){
 }, 4000);
 if(window.__lrClock) clearInterval(window.__lrClock);
 window.__lrClock = setInterval(function(){ if(LR.chat) lrRender(); }, 30000);   /* refresh "busy" timeouts */
+if(!window.__lrSelHooks){   /* once per page, survives hot reload */
+  window.__lrSelHooks = true;
+  document.addEventListener('mousedown', function(ev){
+    var b = document.getElementById('rail-body');
+    LR.mdown = !!(b && ev.button === 0 && b.contains(ev.target));
+  }, true);
+  document.addEventListener('mouseup', function(){ LR.mdown = false; }, true);
+  document.addEventListener('selectionchange', function(){
+    if(!LR.deferred || LR.mdown) return;
+    var b = document.getElementById('rail-body');
+    if(b && !lrSelecting(b)) lrRender();
+  });
+}
 lrMount();
 setTimeout(lrLoadTargets, 1500);
 function lumoRender(d){ /* pinned lane: telemetry arrives via pollRail */ }
