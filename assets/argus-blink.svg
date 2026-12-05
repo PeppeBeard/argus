@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128" role="img" aria-label="Argus eye">
+  <style>
+    .lid { transform-origin: 32px 32px; animation: blink 5s infinite; }
+    @keyframes blink {
+      0%, 92%, 100% { transform: scaleY(1); }
+      95% { transform: scaleY(0.08); }
+    }
+    @media (prefers-reduced-motion: reduce) { .lid { animation: none; } }
+  </style>
+  <rect width="64" height="64" rx="10" fill="#0b0708"/>
+  <g class="lid">
+    <path d="M6 32C14 18 23 12 32 12s18 6 26 20c-8 14-17 20-26 20S14 46 6 32z" fill="none" stroke="#ff2a3d" stroke-width="4"/>
+    <circle cx="32" cy="32" r="9" fill="#ff2a3d"/>
+    <circle cx="32" cy="32" r="3.5" fill="#0b0708"/>
+  </g>
+</svg>

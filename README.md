@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/argus-blink.svg" width="128" height="128" alt="The Argus eye"></p>
+
 # Argus HUD
 
 A home-lab dashboard for Windows: one always-on HUD for your PC and the Linux
