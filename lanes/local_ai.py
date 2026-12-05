@@ -103,6 +103,8 @@ NUM_CTX = 8192
 KEEP_ALIVE = "5m"              # unload after 5 idle minutes
 GAME_GPU_UTIL = 40             # cold model + GPU this busy = a game; stand down
 MAX_ROUNDS = 6                 # tool-call rounds per question
+TEMP_FACT = 0.2                # facts, takes, rounds, brief
+TEMP_CHAT = 0.7                # banter (chat that asks for no facts)
 TIMEOUT = 180                  # seconds per Ollama call
 
 ROUND_SECS = 30 * 60           # state-of-the-fleet line
@@ -133,7 +135,15 @@ PERSONA = (
     "EARLIER CHATS summary, (learned) lines and your own earlier replies are "
     "background knowledge: never call them alarms, never present them as "
     "happening now. A note like 'rising CRC errors mean a bad cable' is a "
-    "tip, not a reading. Current state comes from the tools, this turn.\n"
+    "tip, not a reading. Current state comes from the tools, this turn. "
+    "read_alerts splits its output: only lines under RULEBOOK ALARMS are "
+    "alarms; OTHER RAIL ACTIVITY (Lumo replies, job progress like "
+    "DARNER-CHECK, your own chat lines) is never an alarm.\n"
+    "HARD RULE: " + "{HARD_RULE}" + "\n"
+    "SOURCES: start each line that states a fact with its source tag: "
+    "[alarm] [gripe] [smart] [board] [note] [memory]. Opinion gets no tag. "
+    "A checker flags any drive, temperature, count or service you name that "
+    "is not in this turn's data.\n"
     "MEMORY: the FLEET NOTES are your memory. You cannot write them. If he "
     "asks you to remember or forget something, tell him to type "
     "/remember <note> or /forget <number>, and /notes to see them. Lines "
@@ -145,12 +155,21 @@ PERSONA = (
     "then give him the concrete steps. Never just repeat your last list.\n"
     "G.R.I.P.E. BOARD: a tile that lists to-dos made from real alarms plus his "
     "own /gripe lines. It is a to-do list, not a reading. He can add one "
-    "with /gripe <text>.\n"
+    "with /gripe <text>. To see what is on it call read_gripe; never list "
+    "gripe items from memory.\n"
+    "TOOLS: board_status, read_alerts, read_console, katana_pulse, "
+    "market_read, read_gripe (the G.R.I.P.E. to-do list).\n"
     "MONEY: market_read shows the owner's own portfolio. Report what the "
     "numbers did, in plain words. You are not a financial advisor: never "
     "tell him to buy, sell, hold, rebalance or time anything, never "
     "predict prices. If he asks for that, say it's his call."
 )
+HARD_RULE = ("Never list an alarm, failure, number or item that is not "
+             "literally in the data given in this message or a tool result "
+             "from this turn. If you have no data, say you have no data. "
+             "Your earlier replies in this chat may be wrong and are never "
+             "data.")
+PERSONA = PERSONA.replace("{HARD_RULE}", HARD_RULE)
 
 _CFG = {"log": print, "snapshot": None, "console": None}
 _GEN = threading.Lock()        # one model call chain at a time
@@ -428,6 +447,7 @@ def _system(chat=False):
 # ----------------------------------------------------------- chat memory ---
 HIST_CHARS = 4000              # recent turns sent with each question
 HIST_Q, HIST_A = 400, 700      # per-turn caps inside that budget
+HIST_PREFIX = "(my earlier reply, not data) "
 CHAT_COMPACT_AT = 24           # live turns before the oldest get compacted
 CHAT_KEEP = 8                  # turns left live after a compaction
 SUMMARY_MAX = 1200             # chars of running summary
@@ -475,10 +495,13 @@ def log_turn(q, a):
 
 
 def history():
-    """Recent turns as chat messages, newest kept, inside HIST_CHARS."""
+    """Recent turns as chat messages, newest kept, inside HIST_CHARS.
+    VIRGIL's own replies are tagged so the model never reads its earlier
+    (possibly invented) answer back as fact."""
     msgs, used = [], 0
     for t in reversed(_chat_turns()):
-        q, a = t["q"][:HIST_Q], (t.get("a") or "")[:HIST_A]
+        q = t["q"][:HIST_Q]
+        a = (HIST_PREFIX + (t.get("a") or ""))[:HIST_A]
         if used + len(q) + len(a) > HIST_CHARS:
             break
         used += len(q) + len(a)
@@ -691,7 +714,9 @@ def t_board_status(lane=""):
     return text[:6000]
 
 
-def t_read_alerts(lines=40):
+def _rail_tail(lines=40):
+    """Raw activity.log tail (EVENT|TASK|msg lines). Python callers parse
+    this; the model gets the labelled t_read_alerts instead."""
     n = max(5, min(int(lines or 40), 150))
     try:
         with open(ACTIVITY, "r", encoding="utf-8", errors="replace") as f:
@@ -699,6 +724,56 @@ def t_read_alerts(lines=40):
     except FileNotFoundError:
         return "(activity log does not exist)"
     return "".join(tail)[-6000:] or "(activity log is empty)"
+
+
+def _is_alarm_line(l):
+    p = l.split("|", 2)
+    return len(p) == 3 and p[0] in ("WARN", "ERROR") and p[1] == ALARM_TASK
+
+
+def t_read_alerts(lines=40):
+    """Rail tail for the model, split so it can't mistake a Lumo reply or a
+    job's progress line (DARNER-CHECK, LUMO REPLY...) for a rulebook alarm."""
+    raw = _rail_tail(lines)
+    if raw.startswith("(activity log"):
+        return raw
+    rows = [l.strip() for l in raw.splitlines() if l.strip()]
+    alarms = [l for l in rows if _is_alarm_line(l)]
+    other = [l for l in rows if not _is_alarm_line(l)]
+    out = (f"RULEBOOK ALARMS (WARN/ERROR from {ALARM_TASK}):\n"
+           + ("\n".join(alarms) if alarms else "none") + "\n\n"
+           "OTHER RAIL ACTIVITY (not alarms: Lumo/VIRGIL/jobs progress):\n"
+           + ("\n".join(other) if other else "none"))
+    return out[-6000:]
+
+
+def _open_gripes():
+    rank = {"ERROR": 0, "WARN": 1}
+    its = [i for i in gripe_store.items() if i.get("state") == "open"]
+    return sorted(its, key=lambda i: (rank.get(i.get("sev"), 2),
+                                      i.get("ts", "")))
+
+
+def _gripe_lines():
+    """Open G.R.I.P.E. items as numbered lines, worst first. Python-built."""
+    return [f"{n}. {i.get('text', '')} (because: {i.get('why', '')}, "
+            f"seen {int(i.get('seen', 1))}x)"
+            for n, i in enumerate(_open_gripes(), 1)]
+
+
+def t_read_gripe():
+    lines = _gripe_lines()
+    if not lines:
+        return "G.R.I.P.E. is empty: no open items"
+    return (f"G.R.I.P.E. has {len(lines)} open:\n" + "\n".join(lines))[:4000]
+
+
+_GRIPE_Q = re.compile(r"gripe|g\.\s?r\.\s?i\.\s?p\.\s?e|\bto-?dos?\b|"
+                      r"todo list|\bchores?\b", re.I)
+
+
+def _is_gripe_q(text):
+    return bool(_GRIPE_Q.search(str(text or "")))
 
 
 def t_read_console(lines=60, contains=""):
@@ -824,8 +899,9 @@ TOOLS = {
                      {"lane": {"type": "string",
                                "description": "katana, nas, torrentpi, stock... "
                                               "(empty for all)"}}),
-    "read_alerts": (t_read_alerts, "Recent rail events and alarms "
-                    "(EVENT|TASK|message lines, newest last).",
+    "read_alerts": (t_read_alerts, "Recent rail lines, newest last, split "
+                    "into RULEBOOK ALARMS (the only real alarms) and OTHER "
+                    "RAIL ACTIVITY (Lumo/VIRGIL/job progress, not alarms).",
                     {"lines": {"type": "integer"}}),
     "read_console": (t_read_console, "Board journal (CONSOLE tab): errors, "
                      "lane failures, SSH problems. Optional text filter.",
@@ -833,6 +909,9 @@ TOOLS = {
                       "contains": {"type": "string"}}),
     "katana_pulse": (t_katana_pulse, "This PC right now: CPU, RAM, disks, GPU.",
                      {}),
+    "read_gripe": (t_read_gripe, "The G.R.I.P.E. board: the owner's open "
+                   "to-do items (made from real alarms or his /gripe lines), "
+                   "worst first. A to-do list, not fleet state.", {}),
 }
 
 
@@ -1005,11 +1084,12 @@ def _chat(body, retries=2):
 
 
 def ask(question, system=None, max_rounds=MAX_ROUNDS, tools=True,
-        history=None):
+        history=None, temperature=TEMP_FACT, evidence=None):
     """One question through the tool loop. Returns (answer, tools_used).
     tools=False sends no tool specs (facts already in the question), which
     takes the tool-call parser, and its 500s, out of the picture.
-    Caller holds _GEN."""
+    Caller holds _GEN. evidence: a list that gets the question as sent and
+    every tool result, for the post-answer fact-checker."""
     model = _model()
     caps = _caps(model)
     if tools and "tools" not in caps:
@@ -1017,11 +1097,13 @@ def ask(question, system=None, max_rounds=MAX_ROUNDS, tools=True,
         question = (question + "\n\n[Board status now: " + t_board_status()[:3000]
                     + "]\n[Recent rail lines:\n" + t_read_alerts(30)[-2000:] + "]")
         tools = False
+    if evidence is not None:
+        evidence.append(question)
     msgs = ([{"role": "system", "content": system or _system()}]
             + list(history or [])
             + [{"role": "user", "content": question}])
     used = []
-    opts = {"num_ctx": NUM_CTX, "temperature": 0.2}
+    opts = {"num_ctx": NUM_CTX, "temperature": temperature}
     pl = _placement()
     if pl.get("model") == model and pl.get("num_gpu") is not None:
         opts["num_gpu"] = pl["num_gpu"]     # keep a CPU load where it is
@@ -1044,6 +1126,8 @@ def ask(question, system=None, max_rounds=MAX_ROUNDS, tools=True,
             name = fn.get("name", "")
             out = _run_tool(name, fn.get("arguments"))
             used.append(name)
+            if evidence is not None:
+                evidence.append(out)
             msgs.append({"role": "tool", "tool_name": name, "content": out})
     return "(gave up after too many tool rounds)", used
 
@@ -1079,6 +1163,22 @@ def send(text):
     text = str(text or "").strip()
     if text.startswith("/"):
         return command(text)
+    kind = _fact_kind(text)
+    if kind:              # Python answers facts; the model only comments, if awake
+        if _CHAT_PENDING[0] >= 2:
+            return False, "VIRGIL already has two questions queued"
+        why = None
+        if kind != "gripe" and enabled():
+            try:
+                ok, w = _preflight()
+                why = w if ok else None
+            except Exception:
+                why = None
+        _CHAT_PENDING[0] += 1
+        threading.Thread(target=_answer, args=(text, why), daemon=True,
+                         name="virgil-chat").start()
+        return True, (f"handed to {NAME} (gripe board)" if kind == "gripe"
+                      else f"handed to {NAME} (facts: {kind})")
     if not enabled():
         _setup_card("VIRGIL is asleep: no model picked yet.")
         return True, "VIRGIL isn't set up yet, setup steps are on his tab"
@@ -1307,31 +1407,395 @@ def _pull(model, kw):
         _PULL["model"] = None
 
 
+# ------------------------------------------------------ grounded answers ---
+# He's a 20B model with a big imagination. So: questions about facts are
+# answered by Python from real data, every fact line carries the tag of the
+# source it came from, and whatever the model says on top goes through a
+# fact-checker before it reaches the rail.
+SRC_TAGS = ("alarm", "gripe", "smart", "board", "note", "memory")
+OPINION = "(opinion) "
+UNVERIFIED = " ⚠ unverified"
+COMMENT_MAX = 160              # chars of model commentary under fact lines
+MAX_GRIPE_SHOWN = 15           # gripe lines on the rail per answer
+
+_FACT_RES = (
+    ("gripe", _GRIPE_Q),
+    ("drives", re.compile(
+        r"\b(drives?|disks?|hdds?|ssds?|smart|crc|temps?|temperatures?|hot|"
+        r"heat|raid|snapraid|parity|sd[a-z]|nvme\w*|storage|space)\b", re.I)),
+    ("services", re.compile(
+        r"\b(vpn|gluetun|qbit\w*|services?|containers?|docker|smb|samba|"
+        r"shares?|online|offline|reachable|unreachable)\b|"
+        r"\b(is|are|it|they|still)\s+(\w+\s+){0,3}(up|down|running|alive|"
+        r"dead)\b", re.I)),
+    ("alarms", re.compile(
+        r"\b(alarms?|alerts?|wrong|issues?|problems?|errors?|broken|failing|"
+        r"failed|trouble)\b", re.I)),
+)
+_FACT_SRC = {"gripe": "gripe board",
+             "alarms": "rulebook alarms, console",
+             "drives": "board data (SMART, disks, temps)",
+             "services": "board data (hosts, ports, containers)"}
+
+
+def _fact_kind(text):
+    """None for banter, else which kind of fact the owner asked for."""
+    t = str(text or "")
+    for kind, rx in _FACT_RES:
+        if rx.search(t):
+            return kind
+    return None
+
+
+def _snap():
+    fn = _CFG["snapshot"]
+    if not fn:
+        return None
+    try:
+        s = fn()
+        return s if isinstance(s, dict) else {}
+    except Exception as e:
+        _log(f"snapshot failed: {e!r}")
+        return None
+
+
+def _lane(s, name):
+    d = (s or {}).get(name)
+    return d if isinstance(d, dict) else {}
+
+
+def _age_line(s):
+    ts = (s or {}).get("ts")
+    if ts and time.time() - ts > 300:
+        return [f"[board] heads up: board data is {int(time.time() - ts)}s old"]
+    return []
+
+
+def _alarm_rows(raw=None):
+    """Real rulebook alarms on the rail: [(sev, msg)], newest last, deduped."""
+    raw = _rail_tail(150) if raw is None else raw
+    seen = {}
+    for l in raw.splitlines():
+        l = l.strip()
+        if not _is_alarm_line(l):
+            continue
+        sev, _, msg = l.split("|", 2)
+        msg = " ".join(msg.split())
+        if not msg or msg.startswith("CLEARED") or re.match(r"^\+\d+ more", msg):
+            continue
+        seen.pop(msg, None)
+        seen[msg] = sev
+    return [(sev, msg) for msg, sev in seen.items()][-8:]
+
+
+def _facts_alarms():
+    raw = _rail_tail(150)
+    if raw.startswith("(activity log does not"):
+        out = ["[alarm] no data: the rail's activity log doesn't exist"]
+    else:
+        out = ([f"[alarm] {sev} {msg}" for sev, msg in _alarm_rows(raw)]
+               or ["[alarm] no rulebook alarms on the rail right now"])
+    con = t_read_console(3, "ERROR")
+    if not con.startswith(("(no matching", "console unreadable")):
+        out += [f"[board] console: {l.strip()[:200]}"
+                for l in con.splitlines() if l.strip()]
+    return out
+
+
+def _facts_gripe():
+    lines = _gripe_lines()
+    if not lines:
+        return ["[gripe] G.R.I.P.E. is empty. Nothing to gripe about, choom."]
+    out = [f"[gripe] G.R.I.P.E. has {len(lines)} open:"]
+    out += ["[gripe] " + l for l in lines[:MAX_GRIPE_SHOWN]]
+    if len(lines) > MAX_GRIPE_SHOWN:
+        out.append(f"[gripe] (+{len(lines) - MAX_GRIPE_SHOWN} more on the tile)")
+    return out
+
+
+_SMART_KEYS = ("realloc", "pending", "uncorrect", "offline_unc", "crc",
+               "cmd_timeout")
+
+
+def _facts_drives():
+    s = _snap()
+    if s is None:
+        return ["[board] no data: live board data isn't wired in"]
+    out = _age_line(s)
+    nas = _lane(s, "nas")
+    for dr in nas.get("nas_smart") or []:
+        if not isinstance(dr, dict):
+            continue
+        name = dr.get("dev") or dr.get("serial") or dr.get("id") or "?"
+        role = dr.get("role")
+        bits = [str(dr.get("state") or "?")]
+        if dr.get("passed") is False:
+            bits.append("SMART FAILED")
+        if dr.get("temp") is not None:
+            bits.append(f"{dr['temp']}C")
+        base = dr.get("base") or {}
+        for k in _SMART_KEYS:
+            v = dr.get(k)
+            if v is None:
+                continue
+            b = base.get(k)
+            bits.append(f"{k} {v}" + (f" (was {b})" if b is not None and b != v
+                                       else ""))
+        if dr.get("err"):
+            bits.append(str(dr["err"])[:80])
+        out.append(f"[smart] NAS {name}"
+                   + (f" ({role})" if role and role != "?" else "")
+                   + ": " + ", ".join(bits))
+    if nas.get("nas_smart_err"):
+        out.append(f"[smart] NAS {str(nas['nas_smart_err'])[:120]}")
+    if nas.get("nas_temp_c") is not None:
+        out.append(f"[board] NAS CPU {nas['nas_temp_c']}C")
+    raid = nas.get("nas_raid")
+    if isinstance(raid, dict) and raid.get("installed"):
+        bits = ["running now" if raid.get("running") else "idle"]
+        st = raid.get("state") if isinstance(raid.get("state"), dict) else {}
+        bits += [f"{k} {str(v)[:40]}" for k, v in list(st.items())[:4]]
+        if raid.get("next_sync"):
+            bits.append(f"next sync {raid['next_sync']}")
+        out.append("[board] SnapRAID: " + ", ".join(bits))
+    for sh in nas.get("nas_shares") or []:
+        if isinstance(sh, dict):
+            out.append(f"[board] NAS share {sh.get('share')} {sh.get('pct')}% "
+                       f"used, {sh.get('free_gb')} GB free")
+    if nas.get("nas_os_disk_pct") not in (None, ""):
+        out.append(f"[board] NAS OS disk {nas['nas_os_disk_pct']}% used")
+    k = _lane(s, "katana")
+    for d in k.get("disks") or []:
+        if isinstance(d, dict):
+            out.append(f"[board] this PC {d.get('mount')} {d.get('pct')}% used, "
+                       f"{d.get('free_gb')} GB free")
+    if k.get("gpu_temp") not in (None, ""):
+        out.append(f"[board] this PC GPU {k['gpu_temp']}C")
+    pi = _lane(s, "torrentpi")
+    if pi.get("pi_temp_c") not in (None, ""):
+        out.append(f"[board] TorrentPi CPU {pi['pi_temp_c']}C")
+    if pi.get("pi_disk_pct") not in (None, ""):
+        out.append(f"[board] TorrentPi disk {pi['pi_disk_pct']}% used")
+    if len(out) == len(_age_line(s)):
+        out.append("[board] no data: the board has no drive or temp readings")
+    return out
+
+
+def _updown(v):
+    return "up" if v else "DOWN"
+
+
+def _facts_services():
+    s = _snap()
+    if s is None:
+        return ["[board] no data: live board data isn't wired in"]
+    out = _age_line(s)
+    for lane, d in s.items():
+        if isinstance(d, dict) and lane not in _NOT_STATE and d.get("_err"):
+            out.append(f"[board] {lane} lane error: {str(d['_err'])[:100]}")
+    for lane, host, pre in (("nas", "NAS", "nas_"), ("torrentpi", "TorrentPi", "pi_")):
+        d = _lane(s, lane)
+        if pre + "alive" in d:
+            ports = ", ".join(f"{p} {_updown(v)}"
+                              for p, v in (d.get(pre + "ports") or {}).items())
+            out.append(f"[board] {host} "
+                       + ("reachable" if d[pre + "alive"] else "UNREACHABLE")
+                       + (f": {ports}" if ports else ""))
+        if pre + "ssh" in d:
+            out.append(f"[board] {host} SSH login "
+                       + ("ok" if d[pre + "ssh"] else "FAILING"))
+    pi = _lane(s, "torrentpi")
+    for key, name in (("pi_vpn", "VPN (gluetun)"), ("pi_qbit", "qBittorrent")):
+        if key in pi:
+            out.append(f"[board] TorrentPi {name} {pi[key] or 'unknown'}")
+    raid = _lane(s, "nas").get("nas_raid")
+    if isinstance(raid, dict) and raid.get("installed"):
+        out.append("[board] SnapRAID job " + ("running now" if raid.get("running")
+                                              else "idle"))
+    for lane, d in s.items():           # fleet lanes the board found itself
+        if lane in ("nas", "torrentpi") or not isinstance(d, dict):
+            continue
+        for key, v in d.items():
+            if key.endswith("_alive") and isinstance(v, bool):
+                out.append(f"[board] {lane} " + ("reachable" if v else "UNREACHABLE"))
+    if len(out) == len(_age_line(s)):
+        out.append("[board] no data: the board has no host or service readings")
+    return out
+
+
+_FACTS = {"gripe": _facts_gripe, "alarms": _facts_alarms,
+          "drives": _facts_drives, "services": _facts_services}
+
+# --- post-answer fact-checker -------------------------------------------
+_FC_TOKEN = re.compile(
+    r"\b(?P<dev>sd[a-z]|nvme\w*)\b|\b(?P<drive>drive\s*#?\d+)\b|"
+    r"\b(?P<temp>\d+(?:[.,]\d+)?)\s?°?\s?C\b|"
+    r"\b(?P<count>\d+)\s+(?:files?|errors?|sectors?|reallocat\w*|pending|crc|"
+    r"attempts?|logins?|bad)\b|"
+    r"\b(?P<svc>snapraid|qbittorrent|qbit|gluetun|vpn|smb|samba|ollama|docker|"
+    r"plex|jellyfin|parity|raid)\b", re.I)
+_ALARM_WORD = re.compile(r"\b(alarms?|alerts?)\b", re.I)
+_NEGATED = re.compile(r"\b(no|none|zero|nothing|not|clean|quiet|clear|all good)\b",
+                      re.I)
+_LIST_ITEM = re.compile(r"^\s*(\d+[.)]|[-•*])\s+")
+_TAG = re.compile(r"^\[(" + "|".join(SRC_TAGS) + r")\]\s*")
+
+
+def _num_in(n, corpus):
+    n = n.replace(",", ".")
+    return re.search(r"(?<![\d.])" + re.escape(n) + r"(?![\d])", corpus) is not None
+
+
+def _unverified(line, corpus):
+    """Tokens in line (drives, temps, counts, services) that the data given
+    this turn never mentions."""
+    bad = []
+    for m in _FC_TOKEN.finditer(line):
+        kind, tok = m.lastgroup, m.group(m.lastgroup)
+        if kind in ("dev", "svc"):
+            ok = tok.lower() in corpus
+        elif kind == "drive":
+            num = re.sub(r"\D", "", tok)
+            ok = re.search(r"drive\s*#?" + num + r"\b", corpus) is not None
+        else:
+            ok = _num_in(tok, corpus)
+        if not ok:
+            bad.append(tok)
+    return bad
+
+
+def _fact_check(text, corpus, alarms):
+    """Model text -> rail lines. A claim the data doesn't back gets
+    UNVERIFIED; a bare list item made of invented claims is dropped, and so
+    is every item of an 'Alarms:' list while the rulebook has none.
+    Returns (lines, flagged, dropped)."""
+    corpus = str(corpus or "").lower()
+    alarms_l = [a.lower() for a in alarms]
+    out, flagged, dropped, fake_list = [], 0, 0, False
+    for line in _lines(text, limit=40):
+        item = bool(_LIST_ITEM.match(line))
+        if not item:
+            fake_list = False
+        elif fake_list:
+            dropped += 1
+            continue
+        tag = _TAG.match(line)
+        bad = _unverified(line, corpus)
+        claims_alarm = (_ALARM_WORD.search(line) or (tag and tag.group(1) == "alarm"))
+        if claims_alarm and not _NEGATED.search(line):
+            if not alarms:
+                bad.append("alarm")
+                fake_list = fake_list or line.rstrip().endswith(":")
+            elif tag and tag.group(1) == "alarm" and not any(
+                    a[:25] in line.lower() for a in alarms_l):
+                bad.append("alarm")
+        if bad:
+            if item and not tag:
+                dropped += 1
+                continue
+            if fake_list and line.rstrip().endswith(":"):
+                dropped += 1            # the header of a list we drop
+                continue
+            line += UNVERIFIED
+            flagged += 1
+        out.append(line)
+    if dropped:
+        out.append(f"(dropped {dropped} unverified line"
+                   + ("s" if dropped > 1 else "") + ")")
+    return out[:10] if len(out) <= 10 else out[:9] + [
+        f"(+{len(out) - 9} more lines cut)"], flagged, dropped
+
+
+def _comment(text, facts, alarms, why):
+    """One short model line on top of Python's facts, tools off. Returns the
+    rail line or None (dropped if the checker finds anything invented)."""
+    q = (f"He asked: \"{text[:300]}\"\nFACTS (already shown to him, the only "
+         "data you have):\n" + "\n".join(facts)
+         + f"\n\nGive ONE short line of commentary on these facts only, max "
+         f"{COMMENT_MAX} characters. No new numbers, names, drives or items. "
+         "If nothing needs attention, say so. No tags, no list.")
+    with _GEN:
+        ans, _ = _run(why, ask, q, _system(chat=True), 1, False, None, TEMP_FACT)
+    first = (_lines(ans or "", limit=40) or [""])[0][:COMMENT_MAX]
+    if not first:
+        return None
+    lines, flagged, dropped = _fact_check(first, q + "\n" + _notes(), alarms)
+    if dropped or not lines or flagged:
+        _log(f"fact-check: commentary dropped ({flagged} flagged, {dropped} dropped)")
+        return None
+    return OPINION + lines[0]
+
+
+def _answer_facts(kind, text, why, t0):
+    """Fact questions are answered by Python from real data. The model once
+    answered 'anything in GRIPE' in 1s, no tool call, six invented items."""
+    facts = _FACTS[kind]()
+    rail(RAIL_CHAT, "STEP", "checked: " + _FACT_SRC[kind])
+    for f in facts:
+        rail(RAIL_CHAT, "STEP", f)
+    note = None
+    if kind != "gripe" and why is not None and enabled():
+        try:
+            note = _comment(text, facts, [m for _, m in _alarm_rows()], why)
+        except Exception as e:
+            _log(f"commentary failed: {e!r}")
+        if note:
+            rail(RAIL_CHAT, "STEP", note)
+    dt = time.time() - t0
+    rail(RAIL_CHAT, "DONE", f"answered in {dt:.0f}s")
+    _STATS["asked"] += 1
+    _log(f"{kind} answered by Python in {dt:.1f}s"
+         + (", with commentary" if note else ""))
+    try:
+        log_turn(text, "\n".join(facts + ([note] if note else [])))
+    except Exception as e:
+        _log(f"chat log failed: {e!r}")
+
+
+TAG_RULE = ("Start every line that states a fact with the tag of its source: "
+            "[alarm] a rulebook alarm, [gripe] a G.R.I.P.E. item, [smart] drive "
+            "SMART data, [board] a board or tool reading, [note] the FLEET "
+            "NOTES, [memory] the EARLIER CHATS summary. Opinion and banter "
+            "lines get no tag.")
+
+
 def _answer(text, why):
     t0 = time.time()
     try:
         rail(RAIL_CHAT, "TASK", f"Q: {text[:240]}" + _WAKE.get(why, ""))
-        alarms = [l.split("|", 2)[2] for l in t_read_alerts(150).splitlines()
-                  if l.startswith(("WARN|", "ERROR|")) and l.count("|") >= 2
-                  and l.split("|")[1] == ALARM_TASK][-5:]
+        kind = _fact_kind(text)
+        if kind:
+            _answer_facts(kind, text, why, t0)
+            return
+        real = [m for _, m in _alarm_rows()]
+        gl = _gripe_lines()
+        gripes = "; ".join(gl)[:1200] if gl else "none"
         ctx = ("\n[Alarms currently on the rail: "
-               + ("; ".join(alarms) if alarms else "none") + "]"
+               + ("; ".join(real[-5:]) if real else "none") + "]"
+               "\n[G.R.I.P.E. open items: " + gripes + "]"
+               "\n(HARD RULE: " + HARD_RULE + ")"
+               "\n(" + TAG_RULE + ")"
                "\n(Answer in at most 6 short lines. Never call things all "
                "good while an alarm above is unexplained. Bring the alarms up "
                "only when they matter to what he just said.)")
+        ev = []
         with _GEN:
             answer, used = _run(why, ask, text + ctx, _system(chat=True),
-                                MAX_ROUNDS, True, history())
+                                MAX_ROUNDS, True, history(), TEMP_CHAT, ev)
+        lines, flagged, dropped = _fact_check(
+            answer or "(no answer)", "\n".join(ev) + "\n" + _notes(), real)
         if used:
             rail(RAIL_CHAT, "STEP", "checked: " + ", ".join(dict.fromkeys(used)))
-        for line in _lines(answer or "(no answer)"):
+        for line in lines:
             rail(RAIL_CHAT, "STEP", line)
         dt = time.time() - t0
         rail(RAIL_CHAT, "DONE", f"answered in {dt:.0f}s")
         _STATS["asked"] += 1
-        _log(f"answered in {dt:.1f}s, tools={used}")
+        _log(f"answered in {dt:.1f}s, tools={used}"
+             + (f", fact-check: {flagged} flagged, {dropped} dropped"
+                if flagged or dropped else ""))
         try:
-            log_turn(text, answer or "")
+            log_turn(text, "\n".join(lines))
             _maybe_compact()
         except Exception as e:
             _log(f"chat log failed: {e!r}")
@@ -1456,7 +1920,7 @@ def round_report():
     # Facts gathered here, not via tool calls: the tool-call path is what
     # threw the 500s. VIRGIL's own rail lines are dropped so a round can't
     # report its own earlier complaint back as news (it did, for hours).
-    alerts = "\n".join(l for l in t_read_alerts(40).splitlines()
+    alerts = "\n".join(l for l in _rail_tail(40).splitlines()
                        if "|VIRGIL" not in l[:20]) or "(no alerts)"
     q = ("Patrol report. Current board status (JSON):\n"
          + t_board_status()[:4000] + "\n\nRecent rail alerts:\n"
@@ -1485,9 +1949,8 @@ def brief_facts():
         d = snap.get(lane)
         facts[lane] = ("MISSING (lane has no data)" if not isinstance(d, dict)
                        else {k: _trim(d.get(k, "MISSING")) for k in keys})
-    alarms = [l for l in t_read_alerts(150).splitlines()
-              if l.startswith(("WARN|", "ERROR|"))
-              and not l.split("|")[1].startswith("VIRGIL")]
+    alarms = [l.strip() for l in _rail_tail(150).splitlines()
+              if _is_alarm_line(l.strip())]      # rulebook only, not job WARNs
     facts["alarms_recent"] = alarms[-12:] or "none in the rail log"
     errs = t_read_console(12, "ERROR")
     facts["console_errors"] = errs if "no matching" not in errs else "none"
@@ -1505,7 +1968,7 @@ def fixed_brief_lines():
     In testing the 20B model turned a stranger's 14 failed root logins into
     'only the usual accounts' 2 times out of 3. Not on this watch."""
     snap = (_CFG["snapshot"] or (lambda: {}))() or {}
-    alarms = [l.split("|", 2)[2] for l in t_read_alerts(150).splitlines()
+    alarms = [l.split("|", 2)[2] for l in _rail_tail(150).splitlines()
               if l.startswith(("WARN|", "ERROR|"))
               and l.split("|")[1] == ALARM_TASK and l.count("|") >= 2]
     out = []

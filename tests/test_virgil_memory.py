@@ -173,3 +173,132 @@ def test_grounding_rules_in_prompt():
     assert "NOT current readings and NOT alarms" in s or "FLEET NOTES" not in s
     assert "an ALARM is only a line from read_alerts" in ai.PERSONA
     assert "want me to do X?" in ai.PERSONA
+
+
+# ------------------------------------------------- grounding: G.R.I.P.E. --
+# Live on v0.1.3-alpha.3: "you anything in GRIPE" got a 1s, no-tool, six-item
+# invented list (SnapRAID sync failed, pending reallocation on drive 3...).
+import threading                  # noqa: E402
+import gripe_store                # noqa: E402
+
+_REAL_ASK = ai.ask                 # earlier tests swap ai.ask for good
+
+
+def _capture_rail():
+    seen = []
+    ai.rail = lambda task, event, msg: seen.append((event, task, msg))
+    return seen
+
+
+def _no_model(*a, **k):
+    raise AssertionError("the model must not be called for a gripe question")
+
+
+def test_gripe_question_empty_board_never_calls_the_model():
+    real_ask, real_chat = ai.ask, ai._chat
+    ai.ask, ai._chat = _no_model, _no_model
+    seen = _capture_rail()
+    try:
+        assert gripe_store.items() == []
+        assert ai._is_gripe_q("you anything in GRIPE")
+        assert ai._is_gripe_q("what's on the G.R.I.P.E. board?")
+        assert ai._is_gripe_q("any chores for me") and ai._is_gripe_q("my to-do list")
+        assert not ai._is_gripe_q("how hot is the NAS?")
+        ai._CHAT_PENDING[0] += 1
+        ai._answer("you anything in GRIPE", "")
+        steps = [m for e, _, m in seen if e == "STEP"]
+        assert "checked: gripe board" in steps
+        assert any("G.R.I.P.E. is empty" in m for m in steps)
+        assert seen[-1][0] == "DONE"
+        assert "G.R.I.P.E. is empty" in ai._chat_turns()[-1]["a"]
+        # send() answers it even while VIRGIL is asleep (no model picked)
+        seen.clear()
+        ok, why = ai.send("anything in gripe?")
+        assert ok and "gripe board" in why
+        for t in threading.enumerate():
+            if t.name == "virgil-chat":
+                t.join(5)
+        assert any("G.R.I.P.E. is empty" in m for _, _, m in seen)
+    finally:
+        ai.ask, ai._chat = real_ask, real_chat
+        ai.rail = lambda *a, **k: None
+
+
+def test_gripe_question_lists_exactly_the_open_items():
+    gripe_store.add_alarm("WARN", "NAS sdb temp 71C", "Check the NAS fan")
+    gripe_store.add_owner("buy a backup disk")
+    real_ask = ai.ask
+    ai.ask = _no_model
+    seen = _capture_rail()
+    try:
+        ai._CHAT_PENDING[0] += 1
+        ai._answer("you anything in GRIPE", "")
+        steps = [m for e, _, m in seen if e == "STEP"][1:]   # past "checked:"
+        assert steps[0] == "[gripe] G.R.I.P.E. has 2 open:"
+        assert steps[1] == "[gripe] 1. Check the NAS fan (because: NAS sdb temp 71C, seen 1x)"
+        assert steps[2] == "[gripe] 2. buy a backup disk (because: you added it, seen 1x)"
+        assert len(steps) == 3
+        assert "has 2 open" in ai.t_read_gripe()
+        assert "read_gripe" in ai.TOOLS and "read_gripe" in ai.PERSONA
+    finally:
+        ai.ask = real_ask
+        ai.rail = lambda *a, **k: None
+
+
+def test_chat_question_gets_gripes_and_the_hard_rule():
+    sent = {}
+    real = (ai.ask, ai._chat, ai._caps, ai._model, ai._maybe_compact)
+    ai.ask = _REAL_ASK
+    ai._caps = lambda m: {"tools"}
+    ai._model = lambda: "fake:1"
+    ai._maybe_compact = lambda: None
+    ai._chat = lambda body, retries=2: (sent.update(messages=list(body["messages"]))
+                                        or {"message": {"role": "assistant",
+                                                        "content": "ok"}})
+    try:
+        ai._CHAT_PENDING[0] += 1
+        ai._answer("do u hate something?", "")
+        q = sent["messages"][-1]["content"]
+        assert q.startswith("do u hate something?")
+        assert "[alarm]" in q and "Opinion and banter" in q        # tag rule
+        assert "[G.R.I.P.E. open items: 1. Check the NAS fan" in q
+        assert "buy a backup disk" in q
+        assert ai.HARD_RULE in q
+        assert ai.HARD_RULE in sent["messages"][0]["content"]       # system too
+        assert "Never list an alarm, failure, number or item" in ai.PERSONA
+    finally:
+        ai.ask, ai._chat, ai._caps, ai._model, ai._maybe_compact = real
+
+
+def test_read_alerts_separates_alarms_from_activity():
+    ai.ACTIVITY.parent.mkdir(parents=True, exist_ok=True)
+    ai.ACTIVITY.write_text(
+        "STEP|LUMO REPLY|Darner build verified, ready for game test\n"
+        "WARN|ARGUS ROUND|NAS sdb temp 71C\n"
+        "WARN|DARNER-CHECK|profile dropped, falling back\n"
+        "DONE|DARNER-CHECK|built clean in 38s\n", encoding="utf-8")
+    out = ai.t_read_alerts(40)
+    head, _, other = out.partition("OTHER RAIL ACTIVITY (not alarms")
+    assert head.startswith("RULEBOOK ALARMS (WARN/ERROR from ARGUS ROUND):")
+    assert "WARN|ARGUS ROUND|NAS sdb temp 71C" in head
+    assert "LUMO REPLY" not in head and "DARNER-CHECK" not in head
+    assert "STEP|LUMO REPLY|Darner build verified" in other
+    assert "WARN|DARNER-CHECK|profile dropped" in other
+    assert "ARGUS ROUND" not in other
+    ai.ACTIVITY.write_text("STEP|LUMO REPLY|hi\n", encoding="utf-8")
+    assert "RULEBOOK ALARMS (WARN/ERROR from ARGUS ROUND):\nnone" in ai.t_read_alerts()
+
+
+def test_history_tags_my_earlier_replies():
+    _fresh_chat()
+    ai.log_turn("anything in gripe?", "1. SnapRAID sync failed")
+    h = ai.history()
+    assert h[0]["content"] == "anything in gripe?"
+    assert h[1]["content"] == "(my earlier reply, not data) 1. SnapRAID sync failed"
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            print("PASS", name)

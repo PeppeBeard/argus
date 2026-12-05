@@ -86,3 +86,10 @@ def test_todos_are_not_board_state():
     out = ai.t_board_status()
     assert "nas" in out and "gripe" not in out and "backup disk" not in out
     assert "not fleet state" in ai.t_board_status("gripe")
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            print("PASS", name)

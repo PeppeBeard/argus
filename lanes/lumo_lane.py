@@ -104,6 +104,16 @@ CSS = """
 .lr-msg.err .lr-bub { border-color:var(--purple); color:rgba(240,205,211,.85); }
 .lr-msg.brief .lr-bub { border-left:2px solid var(--pink); }
 .lr-bub b { color:var(--pink); font-weight:bold; }
+/* VIRGIL source tags: [alarm] [gripe]... become chips; untagged = opinion */
+.lr-src { display:inline-block; font-size:7.5px; letter-spacing:.8px; line-height:11px;
+          text-transform:uppercase; padding:0 4px; margin-right:4px; border-radius:3px;
+          border:1px solid var(--dim); color:var(--text); vertical-align:1px; }
+.lr-src.alarm { border-color:var(--red); color:var(--red); }
+.lr-src.gripe { border-color:var(--pink); color:var(--pink); }
+.lr-src.smart, .lr-src.board { border-color:var(--yellow); color:var(--yellow); }
+.lr-src.note, .lr-src.memory { border-color:var(--purple); color:var(--purple); }
+.lr-op { opacity:.55; font-style:italic; }
+.lr-unv { color:var(--yellow); }
 /* hotfix: message text is selectable/copyable (the rail no longer redraws
    under an active selection, see lrRender) */
 .lr-bub, .lr-alt, .lr-vg, .lr-sys { user-select:text; -webkit-user-select:text; cursor:text; }
@@ -341,7 +351,7 @@ function lrBuildChat(evs){
     } else {   /* VIRGIL / LOCAL AI chat answers */
       if(e.ev === 'TASK' || !cur){
         cur = push(vid, {role:'ai', who:lrTargetLabel(vid), parts:[], tools:'',
-                         ts:e.ts, id:e.id, busy:true});
+                         ts:e.ts, id:e.id, busy:true, vg:true});
         if(e.ev === 'TASK') continue;
       }
       if(e.ev === 'STEP' && /^checked: /.test(e.msg)) cur.tools = e.msg.slice(9);
@@ -579,6 +589,7 @@ function lrRenderChat(){
     if(m.tools) meta.push('checked ' + lrEsc(m.tools));
     if(m.meta) meta.push(lrEsc(m.meta));
     var txt = m.busy && !m.text ? '' : lrEsc(m.text || '');
+    if(m.vg && m.parts && m.parts.length) txt = m.parts.map(lrVgLine).join('\n');
     if(m.brief && m.head) txt = '<b>' + lrEsc(m.head) + '</b>' + (m.parts.length ? '\n' + lrEsc(m.parts.join('\n')) : '');
     h += '<div class="lr-msg ai' + (m.err ? ' err' : '') + (m.brief ? ' brief' : '') + '" title="' + lrAttr(lrWhen(m.ts)) + '">'
        + '<div class="lr-who">' + lrEsc(m.who || lrTargetLabel(LR.tgt)) + '</div>'
@@ -592,6 +603,18 @@ function lrRenderChat(){
        + '<i></i><i style="animation-delay:.15s"></i><i style="animation-delay:.3s"></i></span></div>'
        + '<div class="lr-meta">answer shows here if Lumo calls board_reply</div></div>';
   return h;
+}
+
+/* one VIRGIL answer line: leading [tag] -> source chip; '⚠ unverified'
+   or '(dropped ...)' -> warning colour; no tag -> dim italic (his opinion) */
+function lrVgLine(s){
+  s = String(s == null ? '' : s);
+  var m = /^\[(alarm|gripe|smart|board|note|memory)\]\s*/.exec(s);
+  var unv = s.indexOf('⚠ unverified') >= 0 || /^\(dropped \d+ unverified/.test(s);
+  if(m) return '<span class="lr-src ' + m[1] + '">' + m[1] + '</span>'
+             + (unv ? '<span class="lr-unv">' + lrEsc(s.slice(m[0].length)) + '</span>' : lrEsc(s.slice(m[0].length)));
+  if(unv) return '<span class="lr-unv">' + lrEsc(s) + '</span>';
+  return '<span class="lr-op" title="VIRGIL opinion, no source">' + lrEsc(s.replace(/^\(opinion\) /, '')) + '</span>';
 }
 
 function lrAlertCard(a, hist){
