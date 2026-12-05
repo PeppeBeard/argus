@@ -160,8 +160,10 @@ in git: `config.json`, logs, board state and the login file. Start from
 ## Feedback
 
 Bugs and ideas go in [GitHub Issues](https://github.com/PeppeBeard/argus/issues).
-When something breaks, **SAVE LOG** from the CONSOLE tab helps a lot. Read it
+When something breaks, **SAVE LOG** from the CONSOLE tab helps a lot. Read it               
 before you attach it, because it can name your machines.
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/Z2N52BVFOC)
 
 ## License
 
