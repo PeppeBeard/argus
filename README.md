@@ -1,14 +1,17 @@
 # Argus HUD
 
-A home-lab dashboard for Windows: one always-on HUD for your PC, a Raspberry Pi
-or two and a NAS. Live tiles, an SSH terminal dock, a file explorer across
-machines, login watch, SnapRAID controls and an optional local AI (VIRGIL,
-via Ollama) that reads the board and tells you what's wrong.
+A home-lab dashboard for Windows: one always-on HUD for your PC and the Linux
+boxes around it (a Raspberry Pi or two, a NAS, a home server). Live tiles, an
+SSH terminal dock, a file explorer across machines, login watch, SnapRAID
+controls, a portfolio tile and an optional local AI (VIRGIL, via Ollama) that
+reads the board and tells you what's wrong.
 
-Free. No telemetry. Runs from source, so there's no packed .exe for antivirus
-to choke on, and you can read every line before you run it.
+Free and MIT licensed. No telemetry: nothing about you or your machines leaves
+your PC. Runs from source, so there's no packed .exe for antivirus to choke on,
+and you can read every line before you run it.
 
-> Status: **alpha (v0.1.0-alpha)**. It works on the author's fleet, it has rough edges, and bug reports are very welcome.
+> Status: **alpha (v0.1.3-alpha)**. It works on the author's fleet and a few
+> friends' PCs, it has rough edges, and bug reports are very welcome.
 
 ## Install
 
@@ -20,62 +23,135 @@ irm https://raw.githubusercontent.com/PeppeBeard/argus/v0.1.3-alpha/install.ps1 
 
 Prefer to read it first? Download [`install.ps1`](install.ps1), read it, run `.\install.ps1`.
 It finds Python 3.12 (offers winget if missing), pulls the source into
-`%LOCALAPPDATA%\Argus\app`, builds a private venv with pinned packages, runs the
-setup wizard (add machine by IP, test SSH, copy your key) and adds a Start Menu
-shortcut. Options: `-Ref v0.1.0-alpha` (pin a release), `-Autostart`, `-Uninstall`.
+`%LOCALAPPDATA%\Argus\app`, builds a private venv with hash-locked packages, runs
+the setup wizard and adds a Start Menu shortcut. Options: `-Ref <tag>` (pin a
+release), `-Autostart`, `-Uninstall`. To update, run the same line again: your
+settings stay put.
 
-Requires Windows 10/11 and the OpenSSH client (built into Windows).
+**Needs:** Windows 10/11, the OpenSSH client (built into Windows) and SSH on the
+machines you want to watch. Optional: [Ollama](https://ollama.com/download) for
+VIRGIL, and PowerShell 7 for the terminal (without it the terminal uses Windows
+PowerShell, then cmd).
 
-## Configure
+**For the glass look:** turn on *Settings > Personalization > Colors >
+Transparency effects* and leave energy saver off. Without them Windows won't draw
+the blur, so Argus uses a solid dark background instead and says why in the
+CONSOLE tab.
 
-Your machines live in `%APPDATA%\Argus\config.json`, outside the app folder
-and never in git. Start from [`config.example.json`](config.example.json).
+## First run
 
-- **board_user** is a low-privilege account the board polls with (SSH key, no password).
-- **admin_user** is your own account, used for terminal tabs and the file explorer
-  (your SSH key, or one held by `ssh-agent`).
-- Logs, board state and the login file also live under `%APPDATA%\Argus`.
+The setup wizard (it runs during install) walks you through:
 
-### Add machines and lanes from the board
+1. An SSH key. It offers to make one if you have none.
+2. Your machines: IP or hostname, SSH user, a port 22 check and a key login test.
+   If the key isn't on the machine yet, it copies your *public* key over and `ssh`
+   asks that machine's password once. Argus never sees or stores a password.
+3. VIRGIL (optional): it checks for Ollama and your GPU and suggests a model.
+
+Run it again any time: `%LOCALAPPDATA%\Argus\app\.venv\Scripts\python argus_setup.py`.
+
+## On the board
+
+### ADD + : machines and lanes
 
 Press **ADD +** in the board header:
 
-- **MACHINES**: name, IP and SSH user. **TEST** checks port 22 and a key login;
-  **COPY MY KEY** opens a console where `ssh` asks that machine's password once
-  and copies your *public* key over. Argus never sees or stores a password.
+- **MACHINES**: name, IP and SSH user. **TEST** checks port 22 and a key login,
+  **COPY MY KEY** copies your public key over (ssh asks the password once),
+  **MAKE KEY** creates one if you have none.
 - **NEW LANE**: pick a lane type and a machine. **LINUX BOX** works on any Linux
-  machine over plain SSH (CPU, RAM, disks, temp, network, no sudo) and can be
-  added as many times as you like. **NAS** and **DOWNLOAD BOX** are one per board.
-- **LANES**: everything you detached. **ATTACH +** brings a tile back,
-  **REMOVE** deletes it for good.
+  machine and can be added as many times as you like. **NAS**, **DOWNLOAD BOX** and
+  **MARKET** are one per board.
+- **LANES**: everything you detached. **ATTACH +** brings a tile back, **REMOVE**
+  deletes it for good.
 
-All of it is saved in `config.json` (`machines`, `lanes`, `roles`) and goes live
-without restarting the board. New machines also show up in the terminal's **+** menu.
+Everything goes live without restarting the board. New machines also show up in
+the terminal's **+** menu.
+
+### LINUX BOX auto-detect
+
+A LINUX BOX lane probes the machine over SSH and builds itself from what it finds:
+CPU, RAM, disks, temperature and network, plus cards for Docker containers (VPN
+containers such as gluetun, qBittorrent speeds), host VPN tunnels, systemd
+services, drives and SMART health, Raspberry Pi throttling, mdadm, ZFS, SnapRAID,
+OpenMediaVault and SSH logins. The basics need no sudo. A card that needs more
+shows LOCKED and says which command to allow.
+
+Right-click a card to **PIN** it to the top row, **HIDE** it (alarms still fire)
+or **MUTE** it (alarms off). **RESCAN** probes the box again; it also re-probes
+every 10 minutes. Generic alarm rules cover every auto-detected box: down, hot,
+disks full, failing drives, VPN down, strangers logging in.
+
+### MARKET
+
+Your own portfolio, with delayed Yahoo quotes. The quote lookups are the only
+thing it sends out.
+
+- **ADD HOLDING**: search by name, ticker or ISIN, then set shares and average buy price.
+- **BOOK**: edit or delete holdings, and pick the currency totals are shown in.
+- **IMPORT CSV**: paste or load a broker export, check the preview (columns can be
+  remapped), then **MERGE INTO BOOK** or **REPLACE BOOK**.
 
 ### VIRGIL, the local AI (optional)
 
-VIRGIL runs on [Ollama](https://ollama.com/download) on your own PC and stays
-asleep until you pick a model. Open his tab on the rail and type `/setup`: he
-shows your GPU, whether Ollama is running, and a model that fits your card.
+VIRGIL runs on [Ollama](https://ollama.com/download) on your own PC. He reads the
+board, explains alarms, posts a one-line patrol report every 30 minutes and a
+morning brief at 08:00. He is read-only: he can't run commands or change anything.
+
+He stays asleep until you pick a model. Open his tab on the rail and type
+`/setup`: he shows your GPU, whether Ollama is running, and a model that fits
+your card.
 
 | Your GPU memory | Suggested | Download |
 |---|---|---|
 | 16 GB+ | `gpt-oss:20b` | 14 GB |
 | 12 GB | `qwen3:14b` | 9.3 GB |
 | 8 GB | `qwen3:8b` | 5.2 GB |
-| 4-6 GB, or no GPU | `qwen3:4b` (on CPU without a GPU) | 2.5 GB |
+| 4-6 GB, or no GPU | `qwen3:4b` (on the CPU without a GPU) | 2.5 GB |
 
-`/use <model>` picks one and downloads it through Ollama if needed (any Ollama
-model works). `/auto` uses the GPU and falls back to the CPU when other apps hold
-the VRAM, `/gpu` never falls back, `/cpu` leaves the GPU alone. `/off` puts him to
-sleep. The setup wizard offers the same pick.
+| Command | Does |
+|---|---|
+| `/use <model> [auto\|gpu\|cpu]` | picks a model and downloads it through Ollama if needed (any Ollama model works) |
+| `/auto` | GPU, falls back to the CPU when other apps hold the VRAM (default) |
+| `/gpu` | GPU only, refuses when VRAM is short |
+| `/cpu` | CPU only, leaves the GPU alone |
+| `/off`, `/on` | puts him to sleep, wakes him |
+| `/status` | what he runs right now |
 
-Re-run setup any time: `%LOCALAPPDATA%\Argus\app\.venv\Scripts\python argus_setup.py`.
-Optional board login: `python auth\argus-user.py add <name>`.
+His background jobs stand down while a game (or anything else) holds the GPU.
+
+### Login lock
+
+Optional. Click **SET UP LOCK** on the lock banner to create the first account
+from the board, or run `python auth\argus-user.py add <name>`. While locked the
+board keeps watching, but the terminal, files, chat and controls stay shut until
+you log in.
+
+### Also on the board
+
+- **Terminal dock**: a local shell and SSH tabs for every machine.
+- **FILES**: browse, upload and download across your PC and machines over SFTP.
+- **NAS** and **DOWNLOAD BOX** lanes: SnapRAID DIFF/SYNC/SCRUB, VPN and
+  qBittorrent status, HALT and REBOOT.
+- **REBOOT BOARD** (header, two clicks) restarts Argus itself. **CONSOLE** shows the
+  board's log, and **SAVE LOG** writes it to a file for bug reports.
+
+## Configure
+
+Everything personal lives in `%APPDATA%\Argus`, outside the app folder and never
+in git: `config.json`, logs, board state and the login file. Start from
+[`config.example.json`](config.example.json), which uses example addresses only.
+
+- **board_user** is a low-privilege account the board polls with (SSH key, no password).
+- **admin_user** is your own account, used for terminal tabs and the file explorer
+  (your SSH key, or one held by `ssh-agent`).
+- **virgil** holds VIRGIL's model and where he runs (the `/` commands write it for you).
 
 ## Feedback
 
-Bugs and ideas go in GitHub Issues.
+Bugs and ideas go in [GitHub Issues](https://github.com/PeppeBeard/argus/issues).
+When something breaks, **SAVE LOG** from the CONSOLE tab helps a lot. Read it
+before you attach it, because it can name your machines.
 
 ## License
 
