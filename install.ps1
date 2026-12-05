@@ -41,6 +41,51 @@ $Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Argus HUD.lnk'
 
 function Say($m, $c = 'Gray') { Write-Host $m -ForegroundColor $c }
 
+# Stamp System.AppUserModel.ID on a .lnk so the taskbar ties the board's
+# window to this shortcut (Argus name + eye icon; pins relaunch Argus).
+# WScript.Shell can't set it, so a little C# over IPropertyStore does.
+function Set-ShortcutAppId([string]$Path, [string]$AppId) {
+    try {
+        if (-not ('ArgusLnk' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class ArgusLnk {
+  [ComImport, Guid("00021401-0000-0000-C000-000000000046")] class ShellLink {}
+  [ComImport, Guid("0000010b-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPersistFile { void GetClassID(out Guid c); [PreserveSig] int IsDirty();
+    void Load([MarshalAs(UnmanagedType.LPWStr)] string f, uint m);
+    void Save([MarshalAs(UnmanagedType.LPWStr)] string f, bool remember);
+    void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string f); void GetCurFile(out IntPtr f); }
+  [StructLayout(LayoutKind.Sequential, Pack = 4)] public struct PKEY { public Guid fmtid; public uint pid; }
+  [StructLayout(LayoutKind.Explicit, Size = 24)] public struct PV { [FieldOffset(0)] public ushort vt; [FieldOffset(8)] public IntPtr p; }
+  [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPropertyStore { void GetCount(out uint c); void GetAt(uint i, out PKEY k);
+    void GetValue(ref PKEY k, out PV v); void SetValue(ref PKEY k, ref PV v); void Commit(); }
+  static PKEY Key() { return new PKEY { fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), pid = 5 }; }
+  public static void SetAppId(string lnk, string id) {
+    var link = new ShellLink();
+    ((IPersistFile)link).Load(lnk, 2);
+    var k = Key();
+    var v = new PV { vt = 31, p = Marshal.StringToCoTaskMemUni(id) };
+    try { var ps = (IPropertyStore)link; ps.SetValue(ref k, ref v); ps.Commit(); }
+    finally { Marshal.FreeCoTaskMem(v.p); }
+    ((IPersistFile)link).Save(lnk, true);
+    Marshal.ReleaseComObject(link);
+  }
+  public static string GetAppId(string lnk) {
+    var link = new ShellLink();
+    ((IPersistFile)link).Load(lnk, 0);
+    var k = Key(); PV v; ((IPropertyStore)link).GetValue(ref k, out v);
+    string r = v.vt == 31 ? Marshal.PtrToStringUni(v.p) : null;
+    Marshal.ReleaseComObject(link); return r;
+  }
+}
+'@
+        }
+        [ArgusLnk]::SetAppId($Path, $AppId)
+    } catch { Say "Shortcut AppUserModelID not set ($($_.Exception.Message)); the taskbar may show Python's icon." Yellow }
+}
+
 if ($Uninstall) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
     Remove-Item $Shortcut -ErrorAction SilentlyContinue
@@ -58,8 +103,14 @@ function Find-Python {
         $c = @($cand -split ' ')
         try {
             # no double quotes inside: PS 5.1 strips them from native args
-            $v = & $c[0] @($c | Select-Object -Skip 1) -c 'import sys;print(sys.version_info[0],sys.version_info[1],sep=chr(46))' 2>$null
-            if ($LASTEXITCODE -eq 0 -and $v -eq '3.12') { return ,$c }
+            # prints e.g. 3.12|C:\...\Python312 ; the path catches the Microsoft
+            # Store build, which runs sandboxed: its %APPDATA% writes are
+            # redirected and its windows group under Python's taskbar icon.
+            $v = & $c[0] @($c | Select-Object -Skip 1) -c 'import sys;print(sys.version_info[0],sys.version_info[1],sep=chr(46),end=chr(124));print(sys.base_prefix)' 2>$null
+            if ($LASTEXITCODE -eq 0 -and "$v" -match '^3\.12\|') {
+                if ("$v" -match 'WindowsApps') { Say "Skipping Microsoft Store Python ($($c -join ' ')): sandboxed, not supported." Yellow; continue }
+                return ,$c
+            }
         } catch {}
     }
     return $null
@@ -139,6 +190,7 @@ $sh.Arguments = $psArgs
 $sh.WorkingDirectory = $Dir
 $sh.IconLocation = Join-Path $Dir 'assets\argus.ico'
 $sh.Save()
+Set-ShortcutAppId $Shortcut 'Argus.HUD.Board'   # same ID the board window carries
 
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $psArgs -WorkingDirectory $Dir
 $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)

@@ -139,6 +139,7 @@ import lumo_uplink      # rail uplink: board -> Lumo / local AI # noqa: E402
 import board_resize     # drag-to-resize tiles / rail (+ reset)  # noqa: E402
 import board_reboot     # header REBOOT BOARD (via boot task)     # noqa: E402
 import fleet            # ADD + chooser: machines + user lanes      # noqa: E402
+import argus_taskbar    # taskbar eye: AUMID + window icon + relaunch # noqa: E402
 
 
 # -------------------------------------------------------------------- WOL ---
@@ -2369,6 +2370,22 @@ def main():
         return None
     threading.Thread(target=_focus_watch, args=(_board_hwnd,),
                      daemon=True).start()
+
+    def _taskbar_when_ready():
+        # stamp the Argus identity onto the real window once it exists
+        for _ in range(60):
+            h = _board_hwnd()
+            if h:
+                bad = argus_taskbar.stamp_window(
+                    h, _cfg.ICON, _cfg.SCRIPTS_DIR / "launch-argus.ps1")
+                blog("taskbar: identity stamped" if not bad
+                     else f"taskbar: partial - {bad}")
+                return
+            time.sleep(0.5)
+        blog("taskbar: GAVE UP, no window handle after 30s")
+    threading.Thread(target=_taskbar_when_ready, daemon=True,
+                     name="taskbar-id").start()
+    argus_taskbar.set_process_aumid()   # before the window is created
     webview.start(icon=str(_cfg.ICON))
     print("prototype window closed")
 

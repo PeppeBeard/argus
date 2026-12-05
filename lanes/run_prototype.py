@@ -9,11 +9,10 @@ proto = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(proto)
 
 if __name__ == '__main__':
-    # Own taskbar identity, so Windows shows the window icon instead of
-    # grouping the board under pythonw.exe's Python icon.
-    try:
-        import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Argus.HUD.Board')
-    except Exception:
-        pass
+    # Own taskbar identity, so Windows shows the Argus eye instead of
+    # grouping the board under pythonw.exe's Python icon. Must run before
+    # the window exists; the window itself is stamped in proto.main().
+    sys.path.insert(0, str(LD))
+    import argus_taskbar
+    argus_taskbar.set_process_aumid()
     proto.main()
