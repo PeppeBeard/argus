@@ -73,7 +73,9 @@ $pinUrl = '(raw\.githubusercontent\.com/PeppeBeard/argus/)[^/\s]+(/install\.ps1)
 $ip = Join-Path $repo 'install.ps1'
 Write-Text $ip (((Get-Content $ip -Raw) -replace '(\[string\]\$Ref = '')[^'']*('')', "`${1}$Version`${2}") -replace $pinUrl, "`${1}$Version`${2}")
 $rm = Join-Path $repo 'README.md'
-Write-Text $rm ((Get-Content $rm -Raw) -replace $pinUrl, "`${1}$Version`${2}")
+# ...and the "Status: **alpha (vX)**" line, so GitHub's front page names this release
+$statusRe = '(Status: \*\*[a-z]+ \()v\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?(\)\*\*)'
+Write-Text $rm (((Get-Content $rm -Raw) -replace $pinUrl, "`${1}$Version`${2}") -replace $statusRe, "`${1}$Version`${2}")
 if (-not (Select-String -Path $ip -SimpleMatch "'$Version'" -Quiet)) { Die 'could not pin install.ps1 to the tag' }
 Run git add CHANGELOG.md VERSION install.ps1 README.md
 Run git commit -q -m "Release $Version" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
