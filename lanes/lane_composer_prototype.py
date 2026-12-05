@@ -2073,6 +2073,62 @@ class _GlassNotReady(Exception):
     control yet. Retry, don't give up (0.1.0 gave up here = no glass)."""
 
 
+_GLASS = {"mode": None, "env": None}
+_OPAQUE_BG = (255, 8, 7, 12)       # the theme's near-black, not DWM's grey
+
+
+def _glass_env():
+    """What decides whether DWM can draw acrylic at all on THIS PC.
+    0.1.2 assumed the owner's Windows: on a PC with Transparency effects
+    off (or energy saver on) DWM accepts the backdrop and then paints its
+    solid grey fallback, so the board looked flat grey, no error anywhere."""
+    import sys as _s
+    env = {"build": 0, "transparency": None, "saver": None}
+    try:
+        env["build"] = _s.getwindowsversion().build
+    except Exception:
+        pass
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            env["transparency"] = bool(winreg.QueryValueEx(k, "EnableTransparency")[0])
+    except FileNotFoundError:
+        env["transparency"] = True          # never set = Windows default (on)
+    except Exception:
+        pass
+    try:
+        import ctypes
+
+        class SPS(ctypes.Structure):
+            _fields_ = [("ac", ctypes.c_ubyte), ("bat", ctypes.c_ubyte),
+                        ("pct", ctypes.c_ubyte), ("saver", ctypes.c_ubyte),
+                        ("life", ctypes.c_ulong), ("full", ctypes.c_ulong)]
+        ps = SPS()
+        if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(ps)):
+            env["saver"] = bool(ps.saver & 1)
+    except Exception:
+        pass
+    env["ok"] = env["transparency"] is not False and not env["saver"]
+    return env
+
+
+def _glass_watch():
+    """Re-apply when the user flips Transparency effects / energy saver,
+    so the fix the WARN line suggests works without a restart."""
+    while True:
+        time.sleep(30)
+        try:
+            if _GLASS["mode"] is None or _WIN is None:
+                continue
+            env = _glass_env()
+            if env["ok"] != (_GLASS["env"] or {}).get("ok"):
+                blog("glass: Windows transparency setting changed, re-applying")
+                _apply_glass(_WIN)
+        except Exception as e:
+            blog(f"glass: watch error (survived): {e!r}")
+
+
 def _apply_glass(win):
     """Acrylic desktop blur: WebView2 transparent + DWM backdrop.
     Win11 22H2+: DWMWA_SYSTEMBACKDROP_TYPE=3 (acrylic).
@@ -2102,6 +2158,28 @@ def _apply_glass(win):
             raise _GlassNotReady("no WebView2 control yet")
         wv = found[0]
 
+        env = _glass_env()
+        first = _GLASS["env"] is None
+        _GLASS["env"] = env
+        if first:
+            blog(f"glass: Windows build {env['build'] or '?'}, transparency effects "
+                 + {True: "ON", False: "OFF", None: "unknown"}[env["transparency"]]
+                 + ", energy saver " + {True: "ON", False: "off", None: "unknown"}[env["saver"]])
+        if not env["ok"]:
+            # DWM would only paint its flat grey fallback: go solid dark
+            # on purpose instead, and say how to get the glass.
+            def ui_opaque():
+                wv.DefaultBackgroundColor = Color.FromArgb(*_OPAQUE_BG)
+                win.native.BackColor = Color.FromArgb(*_OPAQUE_BG)
+            wv.Invoke(Action(ui_opaque))
+            why = ("Transparency effects are OFF (Settings > Personalization > "
+                   "Colors > Transparency effects)" if env["transparency"] is False
+                   else "energy saver is ON (it turns Windows transparency off)")
+            blog(f"glass: WARN no acrylic - Windows {why}. Solid dark background "
+                 "instead; flip it and the glass comes back within 30s.")
+            _GLASS["mode"] = "opaque"
+            return
+
         def ui():
             wv.DefaultBackgroundColor = Color.FromArgb(0, 0, 0, 0)
             win.native.BackColor = Color.Black   # black = glass under DWM
@@ -2121,11 +2199,15 @@ def _apply_glass(win):
         dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(MARGINS(-1, -1, -1, -1)))
 
         dark = ctypes.c_int(1)
-        dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), 4)   # dark mode
+        # dark title bar: attribute 20 from build 18985, 19 before that
+        dwm.DwmSetWindowAttribute(hwnd, 20 if env["build"] >= 18985 else 19,
+                                  ctypes.byref(dark), 4)
         bd = ctypes.c_int(3)                                         # 3 = acrylic
         hr = dwm.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(bd), 4)
 
+        how = "DWM system backdrop"
         if hr != 0:   # pre-22H2 fallback: legacy acrylic accent
+            how = "legacy accent (pre-22H2)"
             class ACCENT(ctypes.Structure):
                 _fields_ = [("state", ctypes.c_int), ("flags", ctypes.c_int),
                             ("color", ctypes.c_uint), ("anim", ctypes.c_int)]
@@ -2136,8 +2218,11 @@ def _apply_glass(win):
             acc = ACCENT(4, 2, 0x990806 | (0x99 << 24), 0)
             d = WCAD(19, ctypes.cast(ctypes.pointer(acc), ctypes.c_void_p),
                      ctypes.sizeof(acc))
-            u.SetWindowCompositionAttribute(hwnd, ctypes.byref(d))
-        blog(f"glass: acrylic applied (dwm hr={hr & 0xFFFFFFFF:08X})")
+            ok2 = u.SetWindowCompositionAttribute(hwnd, ctypes.byref(d))
+            if not ok2:
+                how += " FAILED too - window stays opaque"
+        _GLASS["mode"] = "glass"
+        blog(f"glass: acrylic applied via {how} (dwm hr={hr & 0xFFFFFFFF:08X})")
     except _GlassNotReady:
         raise   # quiet: the retry loop polls again in 0.5s
     except Exception as e:
@@ -2272,6 +2357,7 @@ def main():
         blog(f"glass: GAVE UP after 30s, window stays opaque - last: {last!r}")
 
     threading.Thread(target=_glass_when_ready, daemon=True).start()
+    threading.Thread(target=_glass_watch, daemon=True, name="glass-watch").start()
 
     def _board_hwnd():
         try:

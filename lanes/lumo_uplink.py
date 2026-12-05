@@ -83,8 +83,26 @@ def unregister_target(tid):
     _TARGETS.pop(tid, None)
 
 
+def lumo_available():
+    """The LUMO target is the owner's own setup (Proton Lumo Desktop). Show
+    it only where Lumo Desktop is installed, or config.json says
+    "lumo_uplink": true. "lumo_uplink": false hides it even then.
+    0.1.2 showed a dead LUMO chip on every fresh install."""
+    try:
+        forced = _cfg.get("lumo_uplink")
+    except Exception:
+        forced = None
+    if isinstance(forced, bool):
+        return forced
+    try:
+        return LUMO_SETTINGS.is_file()
+    except OSError:
+        return False
+
+
 def targets():
-    out = [{"id": k, "label": v["label"]} for k, v in _TARGETS.items()]
+    out = [{"id": k, "label": v["label"]} for k, v in _TARGETS.items()
+           if k != "lumo" or lumo_available()]
     if "local" not in _TARGETS:      # show the slot, greyed, until it lands
         out.append({"id": "local", "label": "VIRGIL", "offline": True})
     return out
@@ -156,7 +174,7 @@ def send_to(target, text):
     if not text:
         return {"ok": False, "error": "empty message"}
     target = str(target or "lumo")
-    if target not in _TARGETS:
+    if target not in _TARGETS or (target == "lumo" and not lumo_available()):
         return {"ok": False, "error": f"target '{target}' is offline"}
     rec = {"id": uuid.uuid4().hex[:10], "ts": time.time(), "target": target,
            "text": text, "status": "queued"}

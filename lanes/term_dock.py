@@ -1,7 +1,7 @@
 """TERM DOCK - Windows-Terminal-grade terminal for the Argus board.
 
 Backend : one ConPTY (pywinpty) per tab, any number of tabs, profiles for
-          local pwsh / TorrentPi ssh / NAS ssh. Output kept in a per-session
+          local pwsh|powershell|cmd / TorrentPi ssh / NAS ssh. Output kept in a per-session
           ring so every view (dock, popout, a reloaded page) replays history.
           Views long-poll term_poll(): one pending bridge call carries output
           for every tab, so keystroke echo is as fast as the bridge (no 250ms
@@ -63,14 +63,37 @@ def set_logger(fn):
 
 
 # ----------------------------------------------------------------- profiles --
+def _local_shell():
+    """Best local shell this PC has: PowerShell 7 (pwsh), else the Windows
+    PowerShell that ships with every Windows (powershell.exe), else cmd.
+    0.1.2 hard-coded pwsh, so a stock Windows got "[spawn failed ... pwsh]"."""
+    import shutil
+    sysroot = os.environ.get("SystemRoot", r"C:\Windows")
+    for name, fallback in (
+            ("pwsh", None),
+            ("powershell", os.path.join(sysroot, "System32", "WindowsPowerShell",
+                                        "v1.0", "powershell.exe"))):
+        exe = shutil.which(name) or (fallback if fallback and os.path.isfile(fallback) else None)
+        if exe:
+            return "ps", exe
+    return "cmd", os.environ.get("ComSpec") or os.path.join(sysroot, "System32", "cmd.exe")
+
+
 def _pwsh_cmd():
-    script = ("Set-PSReadLineOption -PredictionSource None; "
+    kind, exe = _local_shell()
+    if kind == "cmd":
+        return [exe, "/K", "echo", "ARGUS TERMINAL READY (cmd: no PowerShell found)"]
+    # PredictionSource needs PSReadLine 2.1+; Windows PowerShell 5.1 ships
+    # 2.0, so guard it instead of greeting the user with a red error.
+    script = ("try { Set-PSReadLineOption -PredictionSource None -ErrorAction Stop } catch {}; "
               "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
               "$OutputEncoding=[Text.Encoding]::UTF8; "
               "Write-Host 'ARGUS TERMINAL READY' "
               "-ForegroundColor Magenta")
     enc = base64.b64encode(script.encode("utf-16-le")).decode()
-    return f"pwsh -NoLogo -NoExit -EncodedCommand {enc}"
+    # a list, not a string: pywinpty splits strings with shlex(posix=False),
+    # which keeps the quotes around "C:\Program Files\..." and then can't find it
+    return [exe, "-NoLogo", "-NoExit", "-EncodedCommand", enc]
 
 
 _SSH = r"C:\Windows\System32\OpenSSH\ssh.exe -o ServerAliveInterval=30 -o ServerAliveCountMax=3 "

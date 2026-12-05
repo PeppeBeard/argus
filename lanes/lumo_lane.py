@@ -202,8 +202,10 @@ if(!LR.seen) LR.seen = {};             /* tab -> {id:1}, null = not seeded */
 if(!LR.open) LR.open = {};             /* job name -> true/false (user toggled) */
 if(!LR.chip) LR.chip = {alerts:'all', jobs:'all'};
 if(LR.q == null) LR.q = '';
-if(!LR.targets) LR.targets = [{id:'lumo', label:'LUMO'}, {id:'local', label:'LOCAL AI', offline:true}];
-if(!LR.tgt){ try{ LR.tgt = localStorage.getItem('upTarget') || 'lumo'; }catch(e){ LR.tgt = 'lumo'; } }
+/* placeholder until uplink_targets() answers: VIRGIL only. LUMO is listed
+   by the host only where Lumo Desktop exists (lumo_uplink.lumo_available). */
+if(!LR.targets) LR.targets = [{id:'local', label:'VIRGIL', offline:true}];
+if(!LR.tgt){ try{ LR.tgt = localStorage.getItem('upTarget') || 'local'; }catch(e){ LR.tgt = 'local'; } }
 LR.TABS = ['chat', 'alerts', 'jobs'];
 LR.CHAT_TASKS = {'UPLINK':1, 'LUMO REPLY':1, 'LOCAL AI':1, 'VIRGIL':1, 'VIRGIL BRIEF':1};
 

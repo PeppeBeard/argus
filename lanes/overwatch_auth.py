@@ -3,8 +3,13 @@ no OS accounts). Used by the composer's lock screen.
 
 Passwords are never stored: users.json keeps a random salt + scrypt hash
 (N=2**15, r=8, p=1, 32 bytes) per account. Compare is constant-time.
-Accounts are managed ONLY from a terminal with overwatch-user.py, where the
-password is typed into getpass - it never passes through the board or chat.
+Accounts are managed from a terminal with auth\\argus-user.py, where the
+password is typed into getpass. ONE exception (0.1.3): while there are no
+accounts at all, the board offers SET UP LOCK to create the FIRST account
+in-app (create_first). That grants nothing new - with no accounts the board
+is already open to whoever sits at it, terminal included - and it refuses
+the moment any account exists. Adding, changing and removing accounts
+after that stays terminal-only.
 
 The lock is in the HOST, not just on screen: while locked, the composer
 refuses terminal, power, panel and layout calls (lock_screen.gate_api).
@@ -158,6 +163,33 @@ def login(user, pw):
         if _S["fails"] > MAX_FREE_TRIES:
             _S["wait_until"] = now + min(300, 15 * 2 ** (_S["fails"] - MAX_FREE_TRIES - 1))
         return False, "wrong username or password"
+
+
+MIN_PW_LEN = 8
+_CREATE_LOCK = threading.Lock()
+
+
+def create_first(user, pw):
+    """-> (ok, message). Only while NO accounts exist (see module doc).
+    The creator is logged in right away so the board doesn't lock on them."""
+    user, pw = str(user or "").strip(), str(pw or "")
+    if not valid_username(user):
+        return False, "username: letters, digits, . _ - (max 32)"
+    if not (MIN_PW_LEN <= len(pw) <= 256):
+        return False, f"password: at least {MIN_PW_LEN} characters"
+    with _CREATE_LOCK:
+        if accounts() != "none":
+            return False, "accounts already exist - use auth\\argus-user.py"
+        try:
+            if load_users():
+                return False, "accounts already exist - use auth\\argus-user.py"
+        except Exception:
+            return False, "users.json is unreadable"
+        save_users({user: make_record(pw)})
+    with _LOCK:
+        now = time.time()
+        _S.update(user=user, since=now, touch=now, fails=0, wait_until=0.0)
+    return True, f"account {user} created - lock is ON"
 
 
 def fails():

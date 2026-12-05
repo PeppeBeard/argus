@@ -128,6 +128,27 @@ def _get(url, timeout=HTTP_TIMEOUT):
         return r.read().decode("utf-8", "replace")
 
 
+def _prev_close(meta, stamps, closes, rng):
+    """Yesterday's close, for the day change. NOT meta.chartPreviousClose:
+    that is the close before the START of the requested range, so with
+    range=3mo the "day" % was really a 3-month % (0.1.2 bug: NVIDIA showed
+    -39.74% on a normal day). Take the last daily bar from an earlier
+    exchange-local day than the latest quote."""
+    try:
+        off = int(meta.get("gmtoffset") or 0)
+        last = meta.get("regularMarketTime") or (stamps[-1] if stamps else None)
+        if last is not None:
+            today = (int(last) + off) // 86400
+            for t, c in zip(reversed(stamps), reversed(closes)):
+                if c and (int(t) + off) // 86400 < today:
+                    return c
+    except (TypeError, ValueError):
+        pass
+    if meta.get("previousClose"):
+        return meta["previousClose"]
+    return meta.get("chartPreviousClose") if rng == "1d" else None
+
+
 def _fetch_symbol(sym, rng):
     """One Yahoo v8 chart call -> {price, prev_close, currency, hist[], ts}.
     Raises on any HTTP/JSON problem; caller caches or flags."""
@@ -137,9 +158,10 @@ def _fetch_symbol(sym, rng):
     j = json.loads(_get(url))
     res = j["chart"]["result"][0]
     meta = res["meta"]
-    closes = [c for c in res["indicators"]["quote"][0]["close"] if c]
+    raw = res["indicators"]["quote"][0]["close"]
+    closes = [c for c in raw if c]
     return {"price": meta.get("regularMarketPrice"),
-            "prev_close": meta.get("chartPreviousClose"),
+            "prev_close": _prev_close(meta, res.get("timestamp") or [], raw, rng),
             "currency": meta.get("currency"),
             "name": meta.get("longName") or meta.get("shortName") or "",
             "type": meta.get("instrumentType") or "",

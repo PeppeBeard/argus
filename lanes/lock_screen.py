@@ -2,8 +2,10 @@
 
 the owner's spec (2026-12-04): every launch plays a ~2s Red District boot
 animation, then a login only Argus's own accounts pass (see
-overwatch_auth.py; accounts are added with auth\\overwatch-user.py, which
-the owner runs themself, so no password ever passes through the board or chat).
+overwatch_auth.py; accounts are added with auth\\argus-user.py, which
+the owner runs themself, so no password ever passes through the board or chat.
+Exception: the FIRST account can be made in-app with SET UP LOCK while there
+are no accounts at all - see overwatch_auth.create_first).
 LOCK button in the header + 15-minute idle auto-lock. 5 free tries, then a
 growing wait; every failed login raises a rail alarm.
 
@@ -35,6 +37,8 @@ import overwatch_auth
 OPEN = {
     # the lock screen itself
     "auth_state", "auth_login", "auth_lock", "auth_touch",
+    # first account only; refuses once any account exists
+    "auth_create_first",
     # read-only telemetry the board keeps rendering behind the lock
     "data", "board_layout", "lumo_feed", "refresh_now", "js_log", "js_beat",
     # moving/closing windows
@@ -136,6 +140,15 @@ class AuthApi:
         _edge()
         return json.dumps({"ok": True})
 
+    def auth_create_first(self, user, pw):
+        ok, msg = overwatch_auth.create_first(user, pw)
+        if ok:
+            _WAS["unlocked"] = True
+            _log(f"lock: first account {str(user).strip()} created in-app, lock is ON")
+        else:
+            _log(f"lock: in-app account setup refused - {msg}")
+        return json.dumps({"ok": ok, "msg": msg})
+
     def auth_touch(self):
         return json.dumps({"ok": overwatch_auth.touch()})
 
@@ -225,6 +238,25 @@ LOCK_CSS = r"""
   background:rgba(255,0,60,.92); color:#fff; font:bold 11px Consolas,monospace;
   letter-spacing:1px; text-align:center; animation:lkpulse 1.6s ease-in-out infinite; }
 #lkwarn b { font-weight:normal; background:rgba(0,0,0,.35); padding:1px 5px; user-select:text; }
+#lkwarn button { font:bold 11px Consolas,monospace; letter-spacing:1px; margin:0 8px;
+  background:#fff; color:#b0002a; border:0; padding:2px 8px; cursor:pointer; }
+#lkwarn button:hover { background:#000; color:#fff; }
+#lksetup { position:fixed; inset:0; z-index:99999; display:flex; align-items:center;
+  justify-content:center; background:rgba(5,6,8,.82); font-family:Consolas,monospace; }
+#lksetup[hidden] { display:none; }
+#lksetup form { width:300px; padding:18px; border:1px solid var(--red);
+  background:rgba(12,4,8,.96); box-shadow:0 0 24px rgba(255,0,60,.35); }
+#lksetup .lsh { color:var(--red); letter-spacing:4px; font-size:12px; margin-bottom:6px; }
+#lksetup .lsn { color:var(--dim); font-size:10px; line-height:14px; margin-bottom:12px; }
+#lksetup input { display:block; width:100%; box-sizing:border-box; margin:0 0 8px;
+  background:rgba(255,0,60,.06); border:1px solid var(--border); color:var(--text);
+  font-family:inherit; font-size:12px; padding:7px 9px; outline:none; }
+#lksetup input:focus { border-color:var(--red); }
+#lksetup .lsb { display:flex; gap:8px; }
+#lksetup .lsb button { flex:1; background:none; border:1px solid var(--red); color:var(--red);
+  font-family:inherit; font-size:11px; letter-spacing:3px; padding:7px; cursor:pointer; }
+#lksetup .lsb button:hover { color:#fff; background:rgba(255,0,60,.18); }
+#lksetup .lsm { min-height:14px; font-size:10px; margin-top:8px; color:var(--red); }
 @keyframes lkpulse { 50% { background:rgba(150,0,35,.92); } }
 #lk .lknote { font-size:10px; color:var(--yellow); line-height:15px; margin-top:6px; }
 """
@@ -324,9 +356,53 @@ function lkWarn(on){
   if(!on){ if(w) w.remove(); return; }
   if(w) return;
   w = document.createElement('div'); w.id = 'lkwarn';
-  w.innerHTML = '&#9888; BOARD LOCK IS OFF: no Argus accounts yet. In a terminal: '
-    + '<b>python auth\argus-user.py add &lt;name&gt;</b> (in the Argus app folder)';
+  /* 0.1.2 bug: '\\a' was written '\a' here, JS ate the backslash and the
+     banner said "authargus-user.py". */
+  w.innerHTML = '&#9888; BOARD LOCK IS OFF: no Argus accounts yet. '
+    + '<button type="button" onclick="lkSetupOpen()">SET UP LOCK</button>'
+    + 'or in a terminal in the Argus app folder: <b>python auth\\argus-user.py add &lt;name&gt;</b>';
   document.body.appendChild(w);
+}
+/* first account, in-app (host refuses once any account exists) */
+function lkSetupOpen(){
+  let m = document.getElementById('lksetup');
+  if(!m){
+    m = document.createElement('div'); m.id = 'lksetup';
+    m.innerHTML = '<form autocomplete="off" onsubmit="lkSetupGo(event)">'
+      + '<div class="lsh">SET UP BOARD LOCK</div>'
+      + '<div class="lsn">Creates the first Argus account. After this the board asks for it at '
+      + 'launch and after 15 idle minutes. More accounts: auth\\argus-user.py.</div>'
+      + '<input id="lsuser" placeholder="USERNAME" spellcheck="false" maxlength="32">'
+      + '<input id="lspass" type="password" placeholder="PASSWORD (8+)" maxlength="256">'
+      + '<input id="lspass2" type="password" placeholder="AGAIN" maxlength="256">'
+      + '<div class="lsb"><button type="submit">CREATE</button>'
+      + '<button type="button" onclick="lkSetupClose()">CANCEL</button></div>'
+      + '<div class="lsm" id="lsmsg"></div></form>';
+    document.body.appendChild(m);
+  }
+  m.hidden = false;
+  setTimeout(function(){ const u = document.getElementById('lsuser'); if(u) u.focus(); }, 30);
+}
+function lkSetupClose(){
+  const m = document.getElementById('lksetup'); if(!m) return;
+  ['lspass','lspass2'].forEach(function(i){ const e = document.getElementById(i); if(e) e.value = ''; });
+  m.hidden = true;
+}
+async function lkSetupGo(ev){
+  if(ev) ev.preventDefault();
+  const msg = document.getElementById('lsmsg');
+  const u = document.getElementById('lsuser').value.trim();
+  const p = document.getElementById('lspass').value;
+  if(p !== document.getElementById('lspass2').value){ msg.textContent = "passwords don't match"; return; }
+  if(p.length < 8){ msg.textContent = 'at least 8 characters'; return; }
+  msg.textContent = 'creating...';
+  let r;
+  try{ r = JSON.parse(await window.pywebview.api.auth_create_first(u, p)); }
+  catch(e){ r = { ok:false, msg:'bridge error' }; }
+  if(!r.ok){ msg.textContent = r.msg || 'refused'; return; }
+  lkSetupClose();
+  LK.acc = 'ok'; LK.unlocked = true; LK.touchAt = Date.now();
+  lkWarn(false);
 }
 async function lkLock(){
   if(LK.acc === 'none'){ lkWarn(false); setTimeout(function(){ lkWarn(true); }, 150); return; }
