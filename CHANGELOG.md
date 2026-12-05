@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.3-alpha hotfix 3 - 2026-12-06
+
+- Rail chat: you can select and copy message text, and each message shows its time
+- VIRGIL remembers your recent chat, archives and summarises older chats, and keeps learned facts in /notes (never mistaken for live alarms)
+- New G.R.I.P.E. board: VIRGIL's to-do tile built only from real alarms, add your own with /gripe, tick DONE or NAH
+
 ## v0.1.3-alpha hotfix 2 - 2026-12-06
 
 - FILES no longer stays on 'board is locked' after you unlock the board
