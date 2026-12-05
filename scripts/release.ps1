@@ -24,8 +24,8 @@
        `npx wrangler deploy` there.
     6. Ko-fi: writes release-out\kofi-<version>.md (title, body; image path is printed) to
        paste into a Ko-fi post. Ko-fi has no API for posting.
-    7. -UpdateLocal: reinstalls your local Argus from this tag (no restart;
-       press REBOOT BOARD when you're ready).
+    7. -UpdateLocal: reinstalls your local Argus from this tag. A board that
+       was running is restarted through ARGUS_BOOT (a few seconds down).
 #>
 param(
     [switch]$Hotfix,                        # next v<current>.N, shown as "hotfix N"
@@ -166,6 +166,6 @@ Write-Host "Ko-fi image to attach: $(Join-Path $SiteDir $KofiImage)"
 if ($UpdateLocal) {
     Step 'update local install'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'install.ps1') -From $repo -NoLaunch
-    Write-Host 'Local Argus updated. Press REBOOT BOARD to load it.'
+    Write-Host 'Local Argus updated (a running board was restarted on the new version).'
 }
 Write-Host "Released $Label ($Version)." -ForegroundColor Green

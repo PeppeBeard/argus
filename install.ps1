@@ -27,7 +27,7 @@ param(
     [string]$Ref = 'v0.1.3-alpha.3',               # RELEASE-PIN (release.ps1 stamps it). Branch or tag.
     [string]$Dir = (Join-Path $env:LOCALAPPDATA 'Argus\app'),
     [switch]$Autostart,                          # also start Argus at logon
-    [switch]$NoLaunch,
+    [switch]$NoLaunch,                           # don't start Argus (a board that was RUNNING is still restarted)
     [string]$From,                               # install from a local folder instead of GitHub
     [switch]$NoShortcuts,                        # skip Start Menu shortcut + ARGUS_BOOT task
     [switch]$Uninstall
@@ -37,6 +37,7 @@ $ProgressPreference = 'SilentlyContinue'
 # PS 5.1 on older .NET may still offer TLS 1.0 first; GitHub needs 1.2+
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $TaskName = 'ARGUS_BOOT'
+$script:WasRunning = $false
 $Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Argus HUD.lnk'
 
 function Say($m, $c = 'Gray') { Write-Host $m -ForegroundColor $c }
@@ -149,10 +150,13 @@ try {
         throw "$Dir is not empty and is not an Argus install - refusing to overwrite it. Pick another -Dir."
     }
 
-    # stop a running copy before replacing its files
-    Get-CimInstance Win32_Process | Where-Object {
+    # stop a running copy before replacing its files; remember it, so it is
+    # started again at the end (an update must never leave the board down)
+    $running = @(Get-CimInstance Win32_Process | Where-Object {
         $_.Name -like 'python*' -and $_.CommandLine -and $_.CommandLine.Contains($Dir)
-    } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    })
+    $script:WasRunning = $running.Count -gt 0
+    $running | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
     New-Item -ItemType Directory -Force (Split-Path $Dir) | Out-Null
     if (Test-Path $Dir) {
@@ -196,8 +200,17 @@ $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $psArgs -W
 $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
 $reg = @{ TaskName = $TaskName; Action = $action; Settings = $set; Force = $true }
 if ($Autostart) { $reg.Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME }
+else {
+    # re-install: keep whatever triggers the task already has (e.g. autostart)
+    $old = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($old -and $old.Triggers) { $reg.Trigger = $old.Triggers }
+}
 Register-ScheduledTask @reg | Out-Null
 
 Say "Installed to $Dir" Green
 Say "Settings: $home_\config.json   (re-run setup: $venvPy $Dir\argus_setup.py)"
-if (-not $NoLaunch) { Start-ScheduledTask -TaskName $TaskName; Say 'Argus is starting...' Green }
+# through the scheduled task, so the board runs outside whatever shell ran us
+if (-not $NoLaunch -or $script:WasRunning) {
+    Start-ScheduledTask -TaskName $TaskName
+    Say $(if ($script:WasRunning) { 'Argus was running - restarting it...' } else { 'Argus is starting...' }) Green
+}
