@@ -19,7 +19,12 @@ READ-ONLY BY DESIGN. The model gets exactly these tools, all reads:
 No shell, no SSH, no power, no lane_cmd, no file writes except his own rail
 lines and virgil_state.json. Adding any action tool needs the owner's OK.
 Persona = PERSONA below; fleet quirks = virgil_notes.md (the owner's file,
-read fresh every call, VIRGIL cannot write it).
+read fresh every call). The MODEL can never write it. Only the owner's own
+typed commands do (lock-gated like all chat):
+  /remember <note>  append one line, dated
+  /notes            list them, numbered
+  /forget <n|last|words>  drop one (previous copy kept as .bak)
+The file is private: it lives in ARGUS_HOME, never in the repo.
 
 OPTIONAL AND DORMANT UNTIL SET UP. config.json "virgil" decides:
   {"enabled": true, "model": "qwen3:8b", "device": "auto", "ollama_url": ""}
@@ -105,6 +110,9 @@ PERSONA = (
     "say how the owner can: each Pi tile has HALT and REBOOT, the NAS tile has "
     "SnapRAID DIFF/SYNC/SCRUB, the dock has terminals. Plain text, no "
     "markdown, no tables.\n"
+    "MEMORY: the FLEET NOTES are your memory. You cannot write them. If he "
+    "asks you to remember or forget something, tell him to type "
+    "/remember <note> or /forget <number>, and /notes to see them.\n"
     "MONEY: market_read shows the owner's own portfolio. Report what the "
     "numbers did, in plain words. You are not a financial advisor: never "
     "tell him to buy, sell, hold, rebalance or time anything, never "
@@ -244,14 +252,127 @@ def rail(task, event, msg):
             f.write(line)
 
 
+NOTES_MAX = 6000               # chars of notes fed to the model
+NOTE_MAX = 300                 # chars per /remember line
+NOTES_HEAD = ("# VIRGIL's memory. Lines starting '# ' are comments.\n"
+              "# Everything else is fed to VIRGIL as fact. Edit freely, or use\n"
+              "# /remember, /notes and /forget in his chat. Private: stays here.\n")
+
+
+def _note_line(l):
+    return bool(l.strip()) and not l.lstrip().startswith("# ") \
+        and l.strip() != "#"
+
+
 def _notes():
     try:
         rows = [l for l in NOTES.read_text(encoding="utf-8").splitlines()
-                if l.strip() and not l.lstrip().startswith("# ")
-                and l.strip() != "#"]
-        return "\n".join(rows)[:3000]
+                if _note_line(l)]
+        return "\n".join(rows)[:NOTES_MAX]
     except Exception:
         return ""
+
+
+# ---------------------------------------------------------------- memory ---
+_NOTES_LOCK = threading.Lock()
+
+
+def _read_lines():
+    try:
+        return NOTES.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def _write_lines(lines, backup=False):
+    NOTES.parent.mkdir(parents=True, exist_ok=True)
+    if backup and NOTES.exists():
+        NOTES.with_name(NOTES.name + ".bak").write_text(
+            NOTES.read_text(encoding="utf-8"), encoding="utf-8")
+    tmp = NOTES.with_name(NOTES.name + ".tmp")
+    tmp.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+    tmp.replace(NOTES)
+
+
+def _numbered():
+    """[(n, index into the file's lines, text)] for every note line."""
+    out = []
+    for i, l in enumerate(_read_lines()):
+        if _note_line(l):
+            out.append((len(out) + 1, i, l.strip()))
+    return out
+
+
+def _clean_note(text):
+    t = " ".join(str(text or "").split())      # one line, no control chars
+    t = "".join(ch for ch in t if ch.isprintable())
+    t = t.lstrip("#-*> ").strip()               # not a comment, not a bullet
+    return t
+
+
+def remember(text):
+    note = _clean_note(text)
+    if not note:
+        return False, "remember what? /remember <note>"
+    if len(note) > NOTE_MAX:
+        return False, f"too long ({len(note)} chars), keep it under {NOTE_MAX}"
+    with _NOTES_LOCK:
+        lines = _read_lines() or NOTES_HEAD.rstrip("\n").splitlines()
+        if any(t.lstrip("-* ").split("  (")[0].lower() == note.lower()
+               for _, _, t in _numbered()):
+            return True, "already in my notes"
+        used = len(_notes())
+        if used + len(note) + 20 > NOTES_MAX:
+            return False, (f"notes are full ({used} of {NOTES_MAX} chars). "
+                           "/notes, then /forget something")
+        day = datetime.date.today().isoformat()
+        lines.append(f"- {note}  ({day})")
+        _write_lines(lines)
+        n = len(_numbered())
+    _log(f"remembered note #{n} ({len(note)} chars)")
+    return True, f"noted as #{n}. I'll keep it in mind"
+
+
+def notes_card():
+    rows = _numbered()
+    if not rows:
+        _say(["nothing yet. /remember <note> adds one"], head="my notes",
+             done="that's all of it")
+        return True, "no notes yet"
+    _say([f"{n}. {t}" for n, _, t in rows]
+         + [f"{len(_notes())} of {NOTES_MAX} chars used. /forget <n> drops one"],
+         head=f"my notes ({len(rows)})", done="that's all of it")
+    return True, f"{len(rows)} notes on VIRGIL's tab"
+
+
+def forget(arg):
+    key = " ".join(arg).strip()
+    if not key:
+        return False, "forget which? /forget <number>, /forget last or /forget <words>"
+    with _NOTES_LOCK:
+        rows = _numbered()
+        if not rows:
+            return False, "nothing to forget"
+        if key.lower() == "last":
+            hit = [rows[-1]]
+        elif key.isdigit():
+            hit = [r for r in rows if r[0] == int(key)]
+            if not hit:
+                return False, f"no note #{key}, I have {len(rows)}. /notes lists them"
+        else:
+            hit = [r for r in rows if key.lower() in r[2].lower()]
+            if not hit:
+                return False, f"no note mentions '{key[:40]}'"
+            if len(hit) > 1:
+                return False, ("that matches notes "
+                               + ", ".join(f"#{r[0]}" for r in hit[:8])
+                               + ". /forget <number>")
+        n, idx, text = hit[0]
+        lines = _read_lines()
+        del lines[idx]
+        _write_lines(lines, backup=True)
+    _log(f"forgot note #{n}")
+    return True, f"forgot #{n}: {text[:80]}"
 
 
 def _system():
@@ -721,7 +842,8 @@ def send(text):
 
 # ----------------------------------------------------------------- setup ---
 HELP = ("Commands: /use <model> (downloads it if needed), /auto /gpu /cpu "
-        "(where it runs), /off /on, /status, /setup.")
+        "(where it runs), /off /on, /status, /setup. Memory: /remember <note>, "
+        "/notes, /forget <n>.")
 
 
 def _say(lines, head="setup", done="that's the setup, choom"):
@@ -763,7 +885,7 @@ def _setup_card(first=None):
 
 def command(text):
     """/setup, /use <model> [auto|gpu|cpu], /auto, /gpu, /cpu, /on, /off,
-    /status. Returns (ok, detail) for the UPLINK job."""
+    /status, /remember <note>, /notes, /forget <n|last|words>. Returns (ok, detail) for the UPLINK job."""
     parts = text[1:].split()
     cmd = (parts[0].lower() if parts else "setup")
     arg = parts[1:]
@@ -797,6 +919,12 @@ def command(text):
             return True, f"VIRGIL on watch with {_model()}"
         if cmd == "use":
             return _use(arg)
+        if cmd in ("remember", "rem", "note"):
+            return remember(text[1:].split(None, 1)[1] if arg else "")
+        if cmd in ("notes", "memory"):
+            return notes_card()
+        if cmd == "forget":
+            return forget(arg)
     except Exception as e:
         return False, f"{type(e).__name__}: {e}"
     return False, f"unknown command /{cmd}. " + HELP
