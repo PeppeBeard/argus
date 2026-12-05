@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.1.3-alpha - 2026-12-05
+
+- VIRGIL works on any PC: he sleeps until you pick a model, /setup in his chat suggests one that fits your GPU, /use downloads it
+- VIRGIL's GPU check is sized from the model you picked, says "GPU memory in use by other apps" instead of blaming a game, and can fall back to the CPU (/auto, /gpu, /cpu)
+- Clear hint when Ollama isn't installed or isn't running; the setup wizard offers VIRGIL as an optional step
+- Terminal falls back to Windows PowerShell, then cmd, when PowerShell 7 is missing
+- Glass: solid dark background when Windows transparency effects are off, instead of a grey window
+- Lock banner shows the right command, and SET UP LOCK creates your first account from the board
+- LUMO chat target only shows where Lumo Desktop is installed
+- MARKET: the day % is the real day change again
+
 ## v0.1.2-alpha - 2026-12-05
 
 - Security hardening from a pre-release audit: safer folder downloads in FILES, escaped remote text in tiles, stricter host and user checks
