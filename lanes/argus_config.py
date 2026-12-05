@@ -230,4 +230,9 @@ def version():
 def version_label():
     """'v0.1.0-alpha', or 'v0.1.0-alpha (dev)' when this install's config sets
     "dev_build": true (your own build; the public default never does)."""
-    return "v" + version() + (" (dev)" if load().get("dev_build") else "")
+    v = version()
+    # "0.1.3-alpha.2" is hotfix 2 of v0.1.3-alpha (release.ps1 -Hotfix)
+    m = re.match(r"^(\d+\.\d+\.\d+-(?:alpha|beta))\.(\d+)$", v)
+    if m:
+        v = f"{m.group(1)} hotfix {m.group(2)}"
+    return "v" + v + (" (dev)" if load().get("dev_build") else "")

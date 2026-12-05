@@ -4,6 +4,13 @@
 
     .\scripts\release.ps1 -Version v0.1.1-alpha -Notes "Fixed X`nAdded Y"
     .\scripts\release.ps1 -Version v0.1.1-alpha -NotesFile notes.md -Deploy -UpdateLocal
+    .\scripts\release.ps1 -Hotfix -Notes "Fixed Z"      # small fix, same version number
+
+  -Hotfix ships a small fix without a new version number: it tags the next
+  free v<current>.N (v0.1.3-alpha -> v0.1.3-alpha.1 -> v0.1.3-alpha.2, valid
+  semver that sorts after the base), and every human-facing place (changelog,
+  GitHub Release title, site, Ko-fi draft, the board's header) calls it
+  "v0.1.3-alpha hotfix 1". Only works on an -alpha/-beta version.
 
   A version with a suffix (-alpha, -beta, -rc.1) is published as a GitHub
   pre-release.
@@ -21,7 +28,8 @@
        press REBOOT BOARD when you're ready).
 #>
 param(
-    [Parameter(Mandatory)][ValidatePattern('^v\d+\.\d+\.\d+(-(alpha|beta|rc)(\.\d+)?)?$')][string]$Version,
+    [switch]$Hotfix,                        # next v<current>.N, shown as "hotfix N"
+    [ValidatePattern('^v\d+\.\d+\.\d+(-(alpha|beta|rc)(\.\d+)?)?$')][string]$Version,
     [string]$Notes,
     [string]$NotesFile,
     [string]$SiteDir,                       # default: argus-site next to this repo
@@ -39,6 +47,23 @@ Set-Location $repo
 function Step($m) { Write-Host "== $m" -ForegroundColor Magenta }
 function Die($m) { Write-Host "RELEASE STOPPED: $m" -ForegroundColor Red; exit 1 }
 function Run($exe) { & $exe @args; if ($LASTEXITCODE -ne 0) { Die "$exe $args failed" } }
+
+# "v0.1.3-alpha.2" -> "v0.1.3-alpha hotfix 2"; anything else unchanged
+function Get-Label($v) {
+    if ($v -match '^v?(\d+\.\d+\.\d+-(?:alpha|beta))\.(\d+)$') { "v$($Matches[1]) hotfix $($Matches[2])" } else { 'v' + $v.TrimStart('v') }
+}
+if ($Hotfix -and $Version) { Die 'give -Version OR -Hotfix, not both' }
+if ($Hotfix) {
+    $cur = (Get-Content (Join-Path $repo 'VERSION') -Raw).Trim()
+    if ($cur -notmatch '^(\d+\.\d+\.\d+-(?:alpha|beta))(?:\.\d+)?$') { Die "hotfix needs an -alpha/-beta version, VERSION is $cur - give -Version instead" }
+    $base = $Matches[1]
+    $nums = @(git tag -l "v$base.*" | ForEach-Object { if ($_ -match '\.(\d+)$') { [int]$Matches[1] } })
+    $n = 1 + (@($nums) + 0 | Measure-Object -Maximum).Maximum
+    $Version = "v$base.$n"
+    Write-Host "hotfix: $Version = $(Get-Label $Version)"
+}
+if (-not $Version) { Die 'give -Version vX.Y.Z[-alpha] or -Hotfix' }
+$Label = Get-Label $Version
 
 if ($NotesFile) { $Notes = Get-Content $NotesFile -Raw }
 if (-not $Notes) { Die 'give -Notes or -NotesFile (what changed, one line per item)' }
@@ -62,7 +87,7 @@ Run $py (Join-Path $repo 'scripts\privacy-scan.py')
 # ---- 3. version + changelog -----------------------------------------------------
 Step "version $Version"
 $date = Get-Date -Format 'yyyy-MM-dd'
-$section = "## $Version - $date`n`n" + (($items | ForEach-Object { "- $_" }) -join "`n") + "`n`n"
+$section = "## $Label - $date`n`n" + (($items | ForEach-Object { "- $_" }) -join "`n") + "`n`n"
 $cl = Join-Path $repo 'CHANGELOG.md'
 $old = if (Test-Path $cl) { (Get-Content $cl -Raw) -replace '^# Changelog\s*', '' } else { '' }
 if ($DryRun) { Write-Host $section; Write-Host '(dry run: nothing written)'; exit 0 }
@@ -86,7 +111,7 @@ Step 'push + GitHub Release'
 Run git push origin main $Version
 $nf = New-TemporaryFile
 Set-Content $nf (($items | ForEach-Object { "- $_" }) -join "`n") -Encoding utf8
-$ghArgs = @('release', 'create', $Version, '--title', "Argus HUD $Version", '--notes-file', "$nf", '--verify-tag')
+$ghArgs = @('release', 'create', $Version, '--title', "Argus HUD $Label", '--notes-file', "$nf", '--verify-tag')
 if ($Version -match '-') { $ghArgs += '--prerelease' }   # PS 5.1 unrolls if-expression arrays; build the list instead
 & gh $ghArgs
 if ($LASTEXITCODE -ne 0) { Die "gh release create failed" }
@@ -119,10 +144,10 @@ Step 'Ko-fi post'
 $out = Join-Path $repo 'release-out'; New-Item -ItemType Directory -Force $out | Out-Null
 $kofi = Join-Path $out "kofi-$Version.md"
 @"
-TITLE: Argus HUD $Version is out
+TITLE: Argus HUD $Label is out
 
 BODY:
-New Argus HUD update, $Version.
+New Argus HUD update, $Label.
 
 $(($items | ForEach-Object { "- $_" }) -join "`n")
 
@@ -143,4 +168,4 @@ if ($UpdateLocal) {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'install.ps1') -From $repo -NoLaunch
     Write-Host 'Local Argus updated. Press REBOOT BOARD to load it.'
 }
-Write-Host "Released $Version." -ForegroundColor Green
+Write-Host "Released $Label ($Version)." -ForegroundColor Green
