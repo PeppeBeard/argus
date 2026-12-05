@@ -1,0 +1,40 @@
+# ---- personal data: lives in %APPDATA%\Argus, never in the repo ----
+config.json
+argus.config.json
+users.json
+auth/*.json
+virgil_notes.md
+LUMO_MEMORY.md
+smart_baseline.json
+*_state.json
+board_state.json
+board_sizes.json
+term_prefs.json
+pending.json
+.env
+.env.*
+*.pem
+*.key
+*.ppk
+id_rsa*
+id_ed25519*
+*_ed25519*
+
+# ---- runtime / junk ----
+logs/
+*.log
+backups/
+*.bak*
+_trash/
+page_*.html
+_chk.js
+__pycache__/
+*.pyc
+.venv/
+venv/
+build/
+dist/
+*.spec
+
+# release artefacts (Ko-fi drafts)
+release-out/

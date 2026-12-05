@@ -1,0 +1,151 @@
+<#
+  Argus HUD installer - pull the source, build a private Python venv, run setup.
+
+  One line (PowerShell):
+    irm https://raw.githubusercontent.com/PeppeBeard/argus/v0.1.1-alpha/install.ps1 | iex
+
+  The one-liner and -Ref are pinned to a release tag (release.ps1 stamps
+  both), so you get the reviewed release, not whatever is on main right
+  now. Bleeding edge on purpose: .\install.ps1 -Ref main
+
+  Or download this file, read it, and run:  .\install.ps1
+
+  What it does - nothing else:
+    1. Finds Python 3.12 (offers to install it with winget if missing).
+    2. Downloads the Argus source zip from GitHub into
+       %LOCALAPPDATA%\Argus\app (replacing an older copy; your settings in
+       %APPDATA%\Argus are never touched).
+    3. Creates a venv there and installs the pinned packages from
+       requirements.txt (from PyPI, every file hash-checked).
+    4. Runs the first-run setup (add machines, test SSH) if you have no config.
+    5. Adds a Start Menu shortcut, registers the ARGUS_BOOT task (used by the
+       board's REBOOT button; it only runs when started), and launches Argus.
+  No admin rights. No telemetry. Uninstall: .\install.ps1 -Uninstall
+#>
+param(
+    [string]$Repo = 'PeppeBeard/argus',
+    [string]$Ref = 'v0.1.1-alpha',               # RELEASE-PIN (release.ps1 stamps it). Branch or tag.
+    [string]$Dir = (Join-Path $env:LOCALAPPDATA 'Argus\app'),
+    [switch]$Autostart,                          # also start Argus at logon
+    [switch]$NoLaunch,
+    [string]$From,                               # install from a local folder instead of GitHub
+    [switch]$NoShortcuts,                        # skip Start Menu shortcut + ARGUS_BOOT task
+    [switch]$Uninstall
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+# PS 5.1 on older .NET may still offer TLS 1.0 first; GitHub needs 1.2+
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$TaskName = 'ARGUS_BOOT'
+$Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Argus HUD.lnk'
+
+function Say($m, $c = 'Gray') { Write-Host $m -ForegroundColor $c }
+
+if ($Uninstall) {
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-Item $Shortcut -ErrorAction SilentlyContinue
+    if (Test-Path (Join-Path $Dir 'lanes\argus_config.py')) { Remove-Item $Dir -Recurse -Force }
+    Say "Argus removed. Your settings are still in $env:APPDATA\Argus (delete that folder to wipe them)." Green
+    return
+}
+
+Say '== Argus HUD installer ==' Magenta
+
+# ---- 1. Python 3.12 ---------------------------------------------------------
+function Find-Python {
+    $ErrorActionPreference = 'Continue'   # PS 5.1 turns native stderr into errors
+    foreach ($cand in 'py -3.12', 'python3.12', 'python') {
+        $c = @($cand -split ' ')
+        try {
+            # no double quotes inside: PS 5.1 strips them from native args
+            $v = & $c[0] @($c | Select-Object -Skip 1) -c 'import sys;print(sys.version_info[0],sys.version_info[1],sep=chr(46))' 2>$null
+            if ($LASTEXITCODE -eq 0 -and $v -eq '3.12') { return ,$c }
+        } catch {}
+    }
+    return $null
+}
+$py = Find-Python
+if (-not $py) {
+    Say 'Python 3.12 not found.' Yellow
+    $a = Read-Host 'Install it now with winget (Python.Python.3.12, per-user)? (Y/n)'
+    if ($a -and $a -notmatch '^[yY]') { throw 'Python 3.12 is required. Install it from python.org and re-run.' }
+    winget install --id Python.Python.3.12 -e --scope user --accept-package-agreements --accept-source-agreements
+    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $py = Find-Python
+    if (-not $py) { throw 'Python installed but not found on PATH yet. Open a new PowerShell and re-run.' }
+}
+Say "Python: $($py -join ' ')"
+
+# ---- 2. Source --------------------------------------------------------------
+$kind = if ($Ref -match '^v\d') { 'tags' } else { 'heads' }
+$url = "https://github.com/$Repo/archive/refs/$kind/$Ref.zip"
+$tmp = Join-Path $env:TEMP "argus-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory $tmp | Out-Null
+try {
+    if ($From) {
+        $src = Get-Item $From
+        Say "Using local source $($src.FullName)"
+    } else {
+        Say "Downloading $url"
+        Invoke-WebRequest $url -OutFile "$tmp\src.zip" -UseBasicParsing
+        Expand-Archive "$tmp\src.zip" "$tmp\x"
+        $src = Get-ChildItem "$tmp\x" -Directory | Select-Object -First 1
+    }
+
+    # only ever wipe a folder that is empty or already an Argus install
+    if ((Test-Path $Dir) -and (Get-ChildItem $Dir -Force | Where-Object Name -ne '.venv') -and
+        -not (Test-Path (Join-Path $Dir 'lanes\argus_config.py'))) {
+        throw "$Dir is not empty and is not an Argus install - refusing to overwrite it. Pick another -Dir."
+    }
+
+    # stop a running copy before replacing its files
+    Get-CimInstance Win32_Process | Where-Object {
+        $_.Name -like 'python*' -and $_.CommandLine -and $_.CommandLine.Contains($Dir)
+    } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
+    New-Item -ItemType Directory -Force (Split-Path $Dir) | Out-Null
+    if (Test-Path $Dir) {
+        Get-ChildItem $Dir -Force | Where-Object { $_.Name -ne '.venv' } | Remove-Item -Recurse -Force
+    } else { New-Item -ItemType Directory $Dir | Out-Null }
+    Get-ChildItem $src.FullName -Force | Where-Object { $_.Name -notin '.git', '.venv' } |
+        Copy-Item -Destination $Dir -Recurse -Force
+} finally {
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# ---- 3. venv + packages -----------------------------------------------------
+$venvPy = Join-Path $Dir '.venv\Scripts\python.exe'
+if (-not (Test-Path $venvPy)) {
+    Say 'Creating virtual environment'
+    & $py[0] @($py | Select-Object -Skip 1) -m venv (Join-Path $Dir '.venv')
+}
+Say 'Installing packages (pinned + hash-checked, from PyPI)'
+& $venvPy -m pip install --disable-pip-version-check -q --require-hashes -r (Join-Path $Dir 'requirements.txt')
+if ($LASTEXITCODE -ne 0) { throw 'pip install failed (see above).' }
+
+# ---- 4. first-run setup -----------------------------------------------------
+$home_ = if ($env:ARGUS_HOME) { $env:ARGUS_HOME } else { Join-Path $env:APPDATA 'Argus' }
+if (-not (Test-Path (Join-Path $home_ 'config.json'))) {
+    & $venvPy (Join-Path $Dir 'argus_setup.py')
+}
+
+# ---- 5. shortcut, boot task, launch ------------------------------------------
+if ($NoShortcuts) { Say "Installed to $Dir (no shortcut, no task)" Green; return }
+$launcher = Join-Path $Dir 'scripts\launch-argus.ps1'
+$psArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$launcher`""
+$sh = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
+$sh.TargetPath = (Get-Command powershell).Source
+$sh.Arguments = $psArgs
+$sh.WorkingDirectory = $Dir
+$sh.IconLocation = Join-Path $Dir 'assets\argus.ico'
+$sh.Save()
+
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $psArgs -WorkingDirectory $Dir
+$set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+$reg = @{ TaskName = $TaskName; Action = $action; Settings = $set; Force = $true }
+if ($Autostart) { $reg.Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME }
+Register-ScheduledTask @reg | Out-Null
+
+Say "Installed to $Dir" Green
+Say "Settings: $home_\config.json   (re-run setup: $venvPy $Dir\argus_setup.py)"
+if (-not $NoLaunch) { Start-ScheduledTask -TaskName $TaskName; Say 'Argus is starting...' Green }

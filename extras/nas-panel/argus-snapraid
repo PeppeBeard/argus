@@ -1,0 +1,137 @@
+#!/bin/bash
+# argus-snapraid - the Argus board's only door into SnapRAID.
+# Installed root:root 0755 at /usr/local/sbin/argus-snapraid.
+# The board account may run ONLY these exact lines via sudo (62-argus-snapraid):
+#   argus-snapraid diff | sync | scrub | stop | refresh | force-sync
+# Jobs run detached in ONE transient systemd unit, so only one can run at a
+# time and nothing dies when the board's SSH session ends.
+# Read-only state for the board (no sudo needed to read):
+#   /var/lib/argus-snapraid/state     key=value
+#   /var/lib/argus-snapraid/status.txt last 'snapraid status'
+#   /var/lib/argus-snapraid/current.log the running/last job's log
+# Source of truth: extras/nas-panel/ in the Argus repo.
+set -u
+export LC_ALL=C
+UNIT=argus-snapraid
+DIR=/var/lib/argus-snapraid
+STATE=$DIR/state
+SNAPRAID=/usr/bin/snapraid
+DEL_LIMIT=50            # sync refuses if more files than this were removed
+SCRUB_PCT=8             # scrub this % of the array per run
+SCRUB_AGE=10            # ...only blocks not scrubbed for this many days
+KEEP_LOGS=30
+
+mkdir -p "$DIR"
+chmod 0755 "$DIR"
+touch "$STATE"; chmod 0644 "$STATE"
+
+setkv() {               # setkv key value  (atomic rewrite)
+    local tmp
+    tmp=$(mktemp "$DIR/.state.XXXX")
+    grep -v "^$1=" "$STATE" > "$tmp" 2>/dev/null
+    printf '%s=%s\n' "$1" "$2" >> "$tmp"
+    chmod 0644 "$tmp"; mv -f "$tmp" "$STATE"
+}
+
+running() { systemctl is-active --quiet "$UNIT.service"; }
+
+start_job() {           # start_job verb  -> detached transient unit
+    if running; then
+        echo "BUSY: a SnapRAID job is already running ($(grep '^job=' "$STATE" | cut -d= -f2))"
+        exit 3
+    fi
+    systemctl reset-failed "$UNIT.service" >/dev/null 2>&1
+    systemd-run --unit="$UNIT" --collect --quiet \
+        -p KillSignal=SIGINT -p TimeoutStopSec=600 -p Nice=10 \
+        -p IOSchedulingClass=idle \
+        /usr/local/sbin/argus-snapraid _run "$1" \
+        && echo "STARTED: $1" || { echo "FAILED to start $1"; exit 4; }
+}
+
+refresh_status() {
+    $SNAPRAID status > "$DIR/status.tmp" 2>&1
+    chmod 0644 "$DIR/status.tmp"; mv -f "$DIR/status.tmp" "$DIR/status.txt"
+    setkv status_at "$(date +%s)"
+}
+
+run_diff() {            # -> sets diff_* keys, returns snapraid's rc
+    local out rc
+    out=$($SNAPRAID diff 2>&1); rc=$?
+    printf '%s\n' "$out"
+    for k in equal added removed updated moved copied restored; do
+        setkv "diff_$k" "$(printf '%s\n' "$out" | awk -v k="$k" '$2==k {print $1}' | tail -1)"
+    done
+    setkv diff_at "$(date +%s)"
+    setkv diff_rc "$rc"
+    return $rc
+}
+
+job() {                 # runs INSIDE the transient unit
+    local verb=$1 log rc=0 ts
+    ts=$(date +%Y%m%d-%H%M%S)
+    mkdir -p "$DIR/logs"; chmod 0755 "$DIR/logs"
+    log="$DIR/logs/$ts-$verb.log"
+    : > "$log"; chmod 0644 "$log"
+    ln -sfn "$log" "$DIR/current.log"
+    setkv job "$verb"; setkv job_started "$(date +%s)"; setkv job_result running
+    {
+        echo "== argus-snapraid $verb  $(date)"
+        case "$verb" in
+            diff)
+                run_diff; rc=$?
+                [ $rc -eq 2 ] && rc=0          # 2 = 'changes found', not an error
+                ;;
+            sync|force-sync)
+                run_diff; rc=$?
+                local removed
+                removed=$(grep '^diff_removed=' "$STATE" | cut -d= -f2)
+                removed=${removed:-0}
+                if [ $rc -ne 0 ] && [ $rc -ne 2 ]; then
+                    echo "!! diff failed (rc=$rc) - not syncing"
+                elif [ "$verb" = sync ] && [ "$removed" -gt "$DEL_LIMIT" ]; then
+                    echo "!! REFUSED: $removed files removed since the last sync (limit $DEL_LIMIT)."
+                    echo "!! If that's on purpose, use FORCE SYNC. If not, restore them with 'snapraid fix -m'."
+                    setkv job_result "refused: $removed deleted"
+                    rc=10
+                elif [ $rc -eq 0 ]; then
+                    echo "== nothing changed since the last sync"
+                    setkv last_sync_ok "$(date +%s)"
+                else
+                    echo "== syncing ($removed removed)"
+                    $SNAPRAID sync; rc=$?
+                    [ $rc -eq 0 ] && setkv last_sync_ok "$(date +%s)"
+                fi
+                ;;
+            scrub)
+                $SNAPRAID -p "$SCRUB_PCT" -o "$SCRUB_AGE" scrub; rc=$?
+                [ $rc -eq 0 ] && setkv last_scrub_ok "$(date +%s)"
+                ;;
+            refresh) rc=0 ;;
+            *) echo "unknown job $verb"; rc=1 ;;
+        esac
+        echo "== refreshing status"
+        refresh_status
+        echo "== done rc=$rc  $(date)"
+    } >> "$log" 2>&1
+    setkv job_ended "$(date +%s)"; setkv job_rc "$rc"
+    if [ $rc -ne 10 ]; then
+        [ $rc -eq 0 ] && setkv job_result ok || setkv job_result "error rc=$rc"
+    fi
+    ls -1t "$DIR"/logs/*.log 2>/dev/null | tail -n +$((KEEP_LOGS + 1)) | xargs -r rm -f
+    return $rc
+}
+
+[ "$(id -u)" -eq 0 ] || { echo "must run as root (via sudo)"; exit 1; }
+case "${1:-}" in
+    diff|sync|scrub|refresh|force-sync) start_job "$1" ;;
+    stop)
+        if running; then
+            systemctl stop "$UNIT.service"
+            setkv job_result "stopped by board"
+            echo "STOPPED"
+        else
+            echo "IDLE: nothing running"
+        fi ;;
+    _run) job "${2:-}" ;;
+    *) echo "usage: argus-snapraid diff|sync|scrub|stop|refresh|force-sync"; exit 2 ;;
+esac

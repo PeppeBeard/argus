@@ -1,0 +1,45 @@
+{
+  "_comment": "Copy to %APPDATA%/Argus/config.json and fill in. Never commit the real one.",
+  "board_host": {"name": "MAIN-PC", "ip": "192.0.2.10"},
+  "lan_broadcast": "192.0.2.255",
+  "machines": {
+    "torrentpi": {
+      "label": "TORRENTPI",
+      "host": "192.0.2.20",
+      "board_user": "argus",
+      "admin_user": "pi",
+      "mac": "",
+      "wol": false
+    },
+    "homeserver": {
+      "label": "HOMESERVER",
+      "host": "192.0.2.40",
+      "board_user": "argus",
+      "admin_user": "me",
+      "mac": "",
+      "wol": false
+    },
+    "nas": {
+      "label": "NAS",
+      "host": "192.0.2.30",
+      "board_user": "argus",
+      "admin_user": "admin",
+      "mac": "",
+      "wol": false,
+      "files_write_roots": ["/srv/mergerfs/share", "/home/admin"],
+      "smart_drives": ["ata-EXAMPLE_MODEL_SERIAL1"],
+      "raid_bin": "/usr/local/sbin/argus-snapraid",
+      "raid_dir": "/var/lib/argus-snapraid"
+    }
+  },
+  "lanes": [
+    {"id": "lx_homeserver", "type": "linux", "machine": "homeserver", "title": "HOMESERVER"}
+  ],
+  "roles": {},
+  "known_ssh_users": {"nas": []},
+  "nas_share_drive": "",
+  "portfolio": [],
+  "market": {"base": "SEK"},
+  "hud_dir": "",
+  "terminal_cwd": ""
+}
