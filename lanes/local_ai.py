@@ -17,7 +17,9 @@ READ-ONLY BY DESIGN. The model gets exactly these tools, all reads:
   (portfolio digest from the MARKET lane's cached quotes; local only,
   describes, never advises; no trades, no accounts).
 No shell, no SSH, no power, no lane_cmd, no file writes except his own rail
-lines and virgil_state.json. Adding any action tool needs the owner's OK.
+lines, virgil_state.json, his chat memory files, and G.R.I.P.E. items. A gripe is
+added by PYTHON only, from a real rulebook alarm line (the model just words
+"what to do") or from the owner's own /gripe; see gripe_store.py. Adding any action tool needs the owner's OK.
 Persona = PERSONA below; fleet quirks = virgil_notes.md (the owner's file,
 read fresh every call). The MODEL can never write it. Only the owner's own
 typed commands do (lock-gated like all chat):
@@ -25,6 +27,17 @@ typed commands do (lock-gated like all chat):
   /notes            list them, numbered
   /forget <n|last|words>  drop one (previous copy kept as .bak)
 The file is private: it lives in ARGUS_HOME, never in the repo.
+
+CHAT MEMORY (all private, all in ARGUS_HOME):
+  virgil_chat.jsonl   the live conversation. The last turns ride along with
+                      every question (HIST_CHARS budget), so follow-ups work.
+  virgil_archive/     past CHAT_COMPACT_AT turns get gzipped here...
+  virgil_memory.json  ...and folded into a short running summary, while the
+                      durable facts he learned land in virgil_notes.md as
+                      "- (learned) ..." lines the owner sees with /notes and
+                      prunes with /forget. /learn off stops the learning,
+                      /newchat archives the live chat and starts fresh.
+Compaction is a background job: it stands down like rounds do (busy GPU).
 
 OPTIONAL AND DORMANT UNTIL SET UP. config.json "virgil" decides:
   {"enabled": true, "model": "qwen3:8b", "device": "auto", "ollama_url": ""}
@@ -63,6 +76,8 @@ from pathlib import Path
 
 import overwatch_auth
 
+import gripe_store
+
 import argus_config as _cfg
 import virgil_models as vm
 
@@ -71,6 +86,9 @@ ACTIVITY = _cfg.hud_dir() / "activity.log"
 BOARD_LOGFILE = _cfg.LOG_DIR / "board-console.log"
 NOTES = _cfg.HOME / "virgil_notes.md"   # your fleet notes
 STATE = _cfg.STATE_DIR / "virgil_state.json"
+CHATLOG = _cfg.HOME / "virgil_chat.jsonl"        # live conversation
+ARCHIVE = _cfg.HOME / "virgil_archive"            # gzipped old turns
+MEMORY = _cfg.HOME / "virgil_memory.json"         # running chat summary
 
 NAME = "VIRGIL"
 TARGET_ID = "local"            # uplink id stays "local" (lumo_uplink reserves it)
@@ -110,9 +128,24 @@ PERSONA = (
     "say how the owner can: each Pi tile has HALT and REBOOT, the NAS tile has "
     "SnapRAID DIFF/SYNC/SCRUB, the dock has terminals. Plain text, no "
     "markdown, no tables.\n"
+    "GROUNDING: an ALARM is only a line from read_alerts or the 'Alarms "
+    "currently on the rail' list in the question. The FLEET NOTES, the "
+    "EARLIER CHATS summary, (learned) lines and your own earlier replies are "
+    "background knowledge: never call them alarms, never present them as "
+    "happening now. A note like 'rising CRC errors mean a bad cable' is a "
+    "tip, not a reading. Current state comes from the tools, this turn.\n"
     "MEMORY: the FLEET NOTES are your memory. You cannot write them. If he "
     "asks you to remember or forget something, tell him to type "
-    "/remember <note> or /forget <number>, and /notes to see them.\n"
+    "/remember <note> or /forget <number>, and /notes to see them. Lines "
+    "marked (learned) are things you picked up from past chats.\n"
+    "CONVERSATION: you see the recent chat. Follow-ups refer to it: 'that', "
+    "'those', 'do some of those' mean what you just said. If he offers or "
+    "asks 'want me to do X?' or 'should I...', answer THAT: say plainly "
+    "which part you can do (look, check, explain) and which part is his, "
+    "then give him the concrete steps. Never just repeat your last list.\n"
+    "G.R.I.P.E. BOARD: a tile that lists to-dos made from real alarms plus his "
+    "own /gripe lines. It is a to-do list, not a reading. He can add one "
+    "with /gripe <text>.\n"
     "MONEY: market_read shows the owner's own portfolio. Report what the "
     "numbers did, in plain words. You are not a financial advisor: never "
     "tell him to buy, sell, hold, rebalance or time anything, never "
@@ -129,14 +162,15 @@ _SCHED = {"next_round": None}  # survives a hot reload (adopt)
 _TAKE = {"pos": None}          # activity.log read position, ditto
 _STOP = threading.Event()      # set by virgil_host when this copy is replaced
 _SHARED = ("_GEN", "_CHAT_PENDING", "_RAIL_LOCK", "_STATS", "_SCHED", "_TAKE",
-           "_PULL")
+           "_PULL", "_MEM")
 _PULL = {"model": None}        # a /use download in flight
+_MEM = {"compacting": False}   # one chat compaction at a time
 _CAPS = {}                     # model -> set of Ollama capabilities
 
 
 # ---------------------------------------------------------------- config ---
 VCFG_DEFAULT = {"enabled": False, "model": "", "device": "auto",
-                "ollama_url": ""}
+                "ollama_url": "", "learn": True}
 DEVICES = ("auto", "gpu", "cpu")
 
 
@@ -375,11 +409,225 @@ def forget(arg):
     return True, f"forgot #{n}: {text[:80]}"
 
 
-def _system():
+def _system(chat=False):
     n = _notes()
     now = datetime.datetime.now().strftime("%A %Y-%m-%d %H:%M")
-    return (PERSONA + f"\nLocal time on MAIN PC: {now}."
-            + ("\nFLEET NOTES from the owner (trust these):\n" + n if n else ""))
+    out = (PERSONA + f"\nLocal time on MAIN PC: {now}."
+           + ("\nFLEET NOTES from the owner (BACKGROUND KNOWLEDGE, trust "
+              "these as facts about the setup, but they are NOT current "
+              "readings and NOT alarms):\n" + n if n else ""))
+    if chat:
+        summ = _load_memory().get("summary", "")
+        if summ:
+            out += ("\nEARLIER CHATS with the owner, summarised (BACKGROUND "
+                    "ONLY: what was talked about, never current state or "
+                    "alarms):\n" + summ[:SUMMARY_MAX])
+    return out
+
+
+# ----------------------------------------------------------- chat memory ---
+HIST_CHARS = 4000              # recent turns sent with each question
+HIST_Q, HIST_A = 400, 700      # per-turn caps inside that budget
+CHAT_COMPACT_AT = 24           # live turns before the oldest get compacted
+CHAT_KEEP = 8                  # turns left live after a compaction
+SUMMARY_MAX = 1200             # chars of running summary
+LEARN_MAX = 5                  # facts learned per compaction
+LEARNED_MAX = 40               # (learned) lines kept; oldest drop first
+LEARNED_TAG = "(learned) "
+# a "fact" that reads like live state would come back later as a fake alarm
+_STATEY = re.compile(r"\b(alarm|alert|right now|currently|at the moment|"
+                     r"is (down|offline|failing|unreachable)|errors? (are|is) "
+                     r"rising)\b", re.I)
+_CHAT_LOCK = threading.Lock()
+
+
+def _chat_turns():
+    try:
+        rows = CHATLOG.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    out = []
+    for r in rows:
+        try:
+            t = json.loads(r)
+        except ValueError:
+            continue
+        if isinstance(t, dict) and t.get("q") is not None:
+            out.append(t)
+    return out
+
+
+def _write_turns(turns):
+    CHATLOG.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CHATLOG.with_name(CHATLOG.name + ".tmp")
+    tmp.write_text("".join(json.dumps(t, ensure_ascii=False) + "\n"
+                           for t in turns), encoding="utf-8")
+    tmp.replace(CHATLOG)
+
+
+def log_turn(q, a):
+    t = {"t": datetime.datetime.now().isoformat(timespec="seconds"),
+         "q": str(q)[:2000], "a": str(a)[:4000]}
+    with _CHAT_LOCK:
+        CHATLOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(CHATLOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(t, ensure_ascii=False) + "\n")
+
+
+def history():
+    """Recent turns as chat messages, newest kept, inside HIST_CHARS."""
+    msgs, used = [], 0
+    for t in reversed(_chat_turns()):
+        q, a = t["q"][:HIST_Q], (t.get("a") or "")[:HIST_A]
+        if used + len(q) + len(a) > HIST_CHARS:
+            break
+        used += len(q) + len(a)
+        msgs[:0] = [{"role": "user", "content": q},
+                    {"role": "assistant", "content": a}]
+    return msgs
+
+
+def _load_memory():
+    try:
+        m = json.loads(MEMORY.read_text(encoding="utf-8"))
+        return m if isinstance(m, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_memory(m):
+    MEMORY.parent.mkdir(parents=True, exist_ok=True)
+    tmp = MEMORY.with_name(MEMORY.name + ".tmp")
+    tmp.write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(MEMORY)
+
+
+def _archive(turns):
+    import gzip
+    ARCHIVE.mkdir(parents=True, exist_ok=True)
+    name = datetime.datetime.now().strftime("chat-%Y%m%d-%H%M%S.jsonl.gz")
+    with gzip.open(ARCHIVE / name, "wt", encoding="utf-8") as f:
+        for t in turns:
+            f.write(json.dumps(t, ensure_ascii=False) + "\n")
+    return name
+
+
+def _digest(old, summary):
+    """Ask the model to fold old turns into the summary and pull out facts.
+    Caller holds _GEN. Returns (new_summary, [facts])."""
+    convo = "\n".join(f"OWNER: {t['q'][:500]}\nVIRGIL: {(t.get('a') or '')[:700]}"
+                      for t in old)[:9000]
+    q = ("Below is an older stretch of your chats with the owner, and your "
+         "summary of the chats before it. Do two things.\n"
+         "1) SUMMARY: rewrite the summary to include this stretch, at most "
+         f"{SUMMARY_MAX // 2} characters, plain sentences: what he asked "
+         "about, what he cared about, what was decided or left open. Write "
+         "fleet state in the past tense with its date ('on Dec 5 he asked "
+         "about CRC errors'), never as if it is still true now.\n"
+         "2) FACTS: up to 5 durable facts worth remembering for months: his "
+         "preferences, how his setup is, plans he stated, things he told "
+         "you to keep in mind. Only what the OWNER said or confirmed. Not "
+         "readings, alarms, errors, outages, numbers that change, or your "
+         "own opinions.\n"
+         "Reply exactly in this shape:\nSUMMARY: <text>\nFACT: <fact>\n"
+         "FACT: <fact>\n(or the single line FACT: none)\n\n"
+         f"PREVIOUS SUMMARY: {summary or '(none)'}\n\nCHATS:\n{convo}")
+    ans, _ = ask(q, system=_system(), max_rounds=1, tools=False)
+    new_summary, facts = summary, []
+    for line in (ans or "").splitlines():
+        line = line.strip().lstrip("-* ")
+        up = line.upper()
+        if up.startswith("SUMMARY:"):
+            new_summary = " ".join(line[8:].split())[:SUMMARY_MAX] or summary
+        elif up.startswith("FACT:"):
+            f = _clean_note(line[5:])
+            if f and _STATEY.search(f):
+                continue          # live state is not a memory
+            if f and f.lower().rstrip(".") not in ("none", "n/a", "nothing"):
+                facts.append(f[:200])
+    return new_summary, facts[:LEARN_MAX]
+
+
+def learn(facts):
+    """Append facts as (learned) notes, skipping ones already known. Keeps
+    at most LEARNED_MAX learned lines and the notes under NOTES_MAX by
+    dropping the oldest learned lines. The owner's own lines never drop."""
+    added = []
+    with _NOTES_LOCK:
+        lines = _read_lines() or NOTES_HEAD.rstrip("\n").splitlines()
+        known = " | ".join(l.lower() for l in lines if _note_line(l))
+        day = datetime.date.today().isoformat()
+        for f in facts:
+            if f.lower().rstrip(".") in known:
+                continue
+            lines.append(f"- {LEARNED_TAG}{f}  ({day})")
+            known += " | " + f.lower()
+            added.append(f)
+        if not added:
+            return []
+
+        def learned_idx():
+            return [i for i, l in enumerate(lines)
+                    if l.lstrip("-* ").startswith(LEARNED_TAG)]
+
+        def size():
+            return len("\n".join(l for l in lines if _note_line(l)))
+        while learned_idx() and (len(learned_idx()) > LEARNED_MAX
+                                 or size() > NOTES_MAX):
+            del lines[learned_idx()[0]]
+        _write_lines(lines, backup=True)
+    return added
+
+
+def compact(force=False):
+    """Archive the oldest live turns, fold them into the summary, learn the
+    durable facts. Caller holds _GEN (model call). Returns a status line."""
+    with _CHAT_LOCK:
+        turns = _chat_turns()
+        if not turns or (not force and len(turns) < CHAT_COMPACT_AT):
+            return "nothing to compact"
+        old, keep = (turns, []) if force else (turns[:-CHAT_KEEP],
+                                               turns[-CHAT_KEEP:])
+    mem = _load_memory()
+    learned = []
+    if _vcfg()["learn"]:
+        summary, facts = _digest(old, mem.get("summary", ""))
+        learned = learn(facts)
+        mem["summary"] = summary
+    name = _archive(old)
+    with _CHAT_LOCK:               # turns logged meanwhile stay
+        now = _chat_turns()
+        _write_turns(keep + now[len(turns):])
+    mem["archived_turns"] = int(mem.get("archived_turns", 0)) + len(old)
+    mem["last_compact"] = datetime.datetime.now().isoformat(timespec="seconds")
+    _save_memory(mem)
+    _log(f"chat compacted: {len(old)} turns to {name}, learned {len(learned)}")
+    return (f"archived {len(old)} turns"
+            + (f", learned {len(learned)}: " + "; ".join(learned)[:200]
+               if learned else ""))
+
+
+def _maybe_compact():
+    """After an answer: compact in the background when the log is long."""
+    if _MEM["compacting"] or len(_chat_turns()) < CHAT_COMPACT_AT:
+        return
+    _MEM["compacting"] = True
+
+    def job():
+        try:
+            ok, why = _preflight(background=True)
+            if not ok:
+                _log(f"chat compaction postponed ({why})")
+                return
+            with _GEN:
+                line = _run(why, compact)
+            if "learned" in line:
+                rail(RAIL_CHAT, "STEP", "memory: " + line)
+        except Exception as e:
+            _log(f"chat compaction failed: {e!r}")
+        finally:
+            _MEM["compacting"] = False
+    threading.Thread(target=job, daemon=True, name="virgil-compact").start()
 
 
 def _load_state():
@@ -413,14 +661,20 @@ def _trim(obj, depth=0):
     return obj
 
 
+_NOT_STATE = ("gripe",)   # to-dos are not readings: keep them out of board data
+
+
 def t_board_status(lane=""):
     fn = _CFG["snapshot"]
     if not fn:
         return "live board data is not wired in; use read_console instead"
     snap = fn() or {}
     age = time.time() - snap.get("ts", 0) if snap.get("ts") else None
-    lanes = [k for k, v in snap.items() if isinstance(v, dict)]
+    lanes = [k for k, v in snap.items() if isinstance(v, dict)
+             and k not in _NOT_STATE]
     lane = str(lane or "").strip().lower()
+    if lane in _NOT_STATE:
+        return f"'{lane}' is the owner's to-do list, not fleet state"
     if not lane:
         out = {"snapshot_age_s": round(age, 1) if age else "never",
                "lanes": {}}
@@ -750,7 +1004,8 @@ def _chat(body, retries=2):
             time.sleep(2)
 
 
-def ask(question, system=None, max_rounds=MAX_ROUNDS, tools=True):
+def ask(question, system=None, max_rounds=MAX_ROUNDS, tools=True,
+        history=None):
     """One question through the tool loop. Returns (answer, tools_used).
     tools=False sends no tool specs (facts already in the question), which
     takes the tool-call parser, and its 500s, out of the picture.
@@ -762,8 +1017,9 @@ def ask(question, system=None, max_rounds=MAX_ROUNDS, tools=True):
         question = (question + "\n\n[Board status now: " + t_board_status()[:3000]
                     + "]\n[Recent rail lines:\n" + t_read_alerts(30)[-2000:] + "]")
         tools = False
-    msgs = [{"role": "system", "content": system or _system()},
-            {"role": "user", "content": question}]
+    msgs = ([{"role": "system", "content": system or _system()}]
+            + list(history or [])
+            + [{"role": "user", "content": question}])
     used = []
     opts = {"num_ctx": NUM_CTX, "temperature": 0.2}
     pl = _placement()
@@ -843,7 +1099,36 @@ def send(text):
 # ----------------------------------------------------------------- setup ---
 HELP = ("Commands: /use <model> (downloads it if needed), /auto /gpu /cpu "
         "(where it runs), /off /on, /status, /setup. Memory: /remember <note>, "
-        "/notes, /forget <n>.")
+        "/notes, /forget <n>, /learn on|off, /newchat. To-do: /gripe <text>.")
+
+
+def newchat():
+    """Start fresh: archive the live chat, learning from it if he can."""
+    if not _chat_turns():
+        return True, "already a fresh chat"
+    if _MEM["compacting"]:
+        return False, "busy filing the old chat, try again in a minute"
+    if enabled() and _vcfg()["learn"]:
+        ok, why = _preflight(background=True)
+        if ok:
+            _MEM["compacting"] = True
+
+            def job():
+                try:
+                    with _GEN:
+                        line = _run(why, compact, True)
+                    rail(RAIL_CHAT, "STEP", "memory: " + line)
+                except Exception as e:
+                    _log(f"newchat compaction failed: {e!r}")
+                finally:
+                    _MEM["compacting"] = False
+            threading.Thread(target=job, daemon=True, name="virgil-compact").start()
+            return True, "fresh chat. Filing the old one and keeping what matters"
+    with _CHAT_LOCK:
+        turns = _chat_turns()
+        name = _archive(turns)
+        _write_turns([])
+    return True, f"fresh chat. Old one archived ({len(turns)} turns), nothing learned"
 
 
 def _say(lines, head="setup", done="that's the setup, choom"):
@@ -885,7 +1170,8 @@ def _setup_card(first=None):
 
 def command(text):
     """/setup, /use <model> [auto|gpu|cpu], /auto, /gpu, /cpu, /on, /off,
-    /status, /remember <note>, /notes, /forget <n|last|words>. Returns (ok, detail) for the UPLINK job."""
+    /status, /remember <note>, /notes, /forget <n|last|words>, /learn,
+    /newchat. Returns (ok, detail) for the UPLINK job."""
     parts = text[1:].split()
     cmd = (parts[0].lower() if parts else "setup")
     arg = parts[1:]
@@ -925,6 +1211,21 @@ def command(text):
             return notes_card()
         if cmd == "forget":
             return forget(arg)
+        if cmd == "learn":
+            if arg and arg[0].lower() in ("on", "off"):
+                _set_vcfg(learn=arg[0].lower() == "on")
+            on = _vcfg()["learn"]
+            return True, ("learning ON: old chats get summarised and the "
+                          "durable facts land in /notes as (learned)" if on else
+                          "learning OFF: old chats are still archived, nothing learned")
+        if cmd in ("newchat", "clearchat"):
+            return newchat()
+        if cmd in ("gripe", "nag"):
+            t = text[1:].split(None, 1)[1] if arg else ""
+            it = gripe_store.add_owner(t)
+            if not it:
+                return False, "gripe about what? /gripe <text>"
+            return True, "on the G.R.I.P.E. board (ADD + it if the tile isn't up)"
     except Exception as e:
         return False, f"{type(e).__name__}: {e}"
     return False, f"unknown command /{cmd}. " + HELP
@@ -1016,9 +1317,11 @@ def _answer(text, why):
         ctx = ("\n[Alarms currently on the rail: "
                + ("; ".join(alarms) if alarms else "none") + "]"
                "\n(Answer in at most 6 short lines. Never call things all "
-               "good while an alarm above is unexplained.)")
+               "good while an alarm above is unexplained. Bring the alarms up "
+               "only when they matter to what he just said.)")
         with _GEN:
-            answer, used = _run(why, ask, text + ctx)
+            answer, used = _run(why, ask, text + ctx, _system(chat=True),
+                                MAX_ROUNDS, True, history())
         if used:
             rail(RAIL_CHAT, "STEP", "checked: " + ", ".join(dict.fromkeys(used)))
         for line in _lines(answer or "(no answer)"):
@@ -1027,6 +1330,11 @@ def _answer(text, why):
         rail(RAIL_CHAT, "DONE", f"answered in {dt:.0f}s")
         _STATS["asked"] += 1
         _log(f"answered in {dt:.1f}s, tools={used}")
+        try:
+            log_turn(text, answer or "")
+            _maybe_compact()
+        except Exception as e:
+            _log(f"chat log failed: {e!r}")
     except urllib.error.URLError as e:
         rail(RAIL_CHAT, "ERROR", f"Ollama unreachable: {e.reason}")
         _log(f"chat FAILED: {e!r}")
@@ -1072,12 +1380,33 @@ def _new_alarms(pos):
 
 def take(sev, alarm):
     """One-line take on one alarm. Caller holds _GEN. Returns the line."""
+    """Returns (take line, do line or None)."""
     q = (f"A rulebook alarm just fired ({sev}): \"{alarm}\". Check the "
-         "relevant lane with board_status, then give ONE line, max 220 "
-         "characters: what tripped, the likely cause, what to check. "
-         "Use the fleet notes. No preamble.")
+         "relevant lane with board_status, then reply in exactly two lines:\n"
+         "TAKE: max 220 characters: what tripped, the likely cause, what to "
+         "check. Fleet notes are background tips, not readings.\n"
+         "DO: max 120 characters: the one concrete thing the owner should do "
+         "about THIS alarm, as an instruction ('Reseat the SATA cable on "
+         "sdb'). No preamble.")
     ans, _ = ask(q, max_rounds=3)
-    return (_lines(ans, 1) or ["(no take)"])[0][:240]
+    take_l, do = None, None
+    for l in _lines(ans, 4):
+        u = l.upper()
+        if u.startswith("TAKE:"):
+            take_l = l[5:].strip()
+        elif u.startswith("DO:"):
+            do = l[3:].strip()[:160]
+    if take_l is None:
+        take_l = (_lines(ans, 1) or ["(no take)"])[0]
+    return take_l[:240], do
+
+
+def _gripe(sev, alarm, do):
+    """A real alarm -> the G.R.I.P.E. board. Never fails the take loop."""
+    try:
+        gripe_store.add_alarm(sev, alarm, do)
+    except Exception as e:
+        _log(f"gripe add failed: {e!r}")
 
 
 def _take_loop():
@@ -1106,11 +1435,13 @@ def _take_loop():
                 ok, why = _preflight(background=True)
                 if not ok:
                     _log(f"take skipped ({why}): {alarm[:80]}")
+                    _gripe(sev, alarm, None)        # still on the list
                     continue
                 stamps.append(now)
                 with _GEN:
-                    line = _run(why, take, sev, alarm)
+                    line, do = _run(why, take, sev, alarm)
                 rail(RAIL_ALERT, sev, f"re: {alarm[:40]}, {line}")
+                _gripe(sev, alarm, do)
                 _STATS["takes"] += 1
                 _log(f"take on '{alarm[:60]}' posted")
         except Exception as e:

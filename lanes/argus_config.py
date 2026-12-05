@@ -195,6 +195,8 @@ def edit(fn):
         tmp = CONFIG_FILE.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
         os.replace(tmp, CONFIG_FILE)
+        with _LOCK:              # two edits inside one mtime tick: re-read
+            _CACHE["data"] = None
         return cfg
 
 

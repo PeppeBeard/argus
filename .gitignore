@@ -4,6 +4,10 @@ argus.config.json
 users.json
 auth/*.json
 virgil_notes.md
+virgil_chat.jsonl
+virgil_memory.json
+virgil_archive/
+gripe.json
 LUMO_MEMORY.md
 smart_baseline.json
 *_state.json
