@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.3-alpha hotfix 2 - 2026-12-06
+
+- FILES no longer stays on 'board is locked' after you unlock the board
+- VIRGIL remembers: /remember adds a note, /notes lists them, /forget removes one (kept in your private %APPDATA%\Argus\virgil_notes.md)
+
 ## v0.1.3-alpha hotfix 1 - 2026-12-05
 
 - Taskbar shows the Argus eye instead of the Python icon (the window and the Start Menu shortcut now carry the Argus app ID)
