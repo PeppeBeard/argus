@@ -181,6 +181,7 @@ function render_files(d){
   if(!root) return;
   if(!FX.inited){ FX.inited = true; fxInit(); }
   if(root.getAttribute('data-fx') !== '1') fxPaint();   /* fresh mount after drawCanvas */
+  if(FX.locked) fxUnlockCheck();
   const fj = d && d.files && d.files.files_jobs;
   if(Array.isArray(fj) && !FX.jobPolling){
     const sig = JSON.stringify(fj);
@@ -252,7 +253,27 @@ async function fxCall(req){
     r = typeof raw === 'string' ? JSON.parse(raw) : raw;
     if(!r || typeof r !== 'object') r = { ok: false, msg: 'empty reply' };
   }catch(e){ r = { ok: false, msg: String(e && e.message || e) }; }
+  if(r.locked) FX.locked = true;
   return r;
+}
+/* hotfix: the lane boots behind the lock screen, so its first calls get
+   "board is locked" and nothing ever asked again. Every pulse (render_files)
+   checks: once the lock screen says unlocked, reload what failed. */
+function fxUnlockCheck(){
+  const open = (typeof LK === 'undefined') || LK.unlocked;
+  if(!open || FX.busy.boxes || FX.loading) return;
+  const now = Date.now();
+  if(now - (FX.lockRetryAt || 0) < 3000) return;
+  FX.lockRetryAt = now;
+  FX.locked = false;                       /* a refusal sets it again */
+  if(/board is locked/.test(FX.msg)){ FX.msg = ''; FX.msgErr = false; fxPaintMsg(); }
+  if(FX.list && FX.list.failed){
+    FX.list = null;
+    const b = fxBox();
+    if(FX.boxes){ fxGo(FX.paths[FX.box] != null ? FX.paths[FX.box] : ((b && b.home) || '')); }
+    else fxLoadBoxes();
+  } else fxRefresh();
+  fxJobsKick(true);
 }
 function fxErr(r, what){ return (what ? what + ': ' : '') + (r.msg || 'failed'); }
 
