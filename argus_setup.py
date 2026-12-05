@@ -8,7 +8,10 @@ What it does, in plain words:
      key login. If the key isn't on the machine yet, it offers to copy
      your PUBLIC key over; ssh itself asks for that password once.
      Argus never sees or stores a password.
-  3. Writes %APPDATA%\\Argus\\config.json (merging with what's there).
+  3. Optional: VIRGIL, the local AI. Checks for Ollama and your GPU's
+     memory, suggests a model that fits, and can download it. Skip it and
+     VIRGIL stays asleep; set him up later with /setup in his chat.
+  4. Writes %APPDATA%\\Argus\\config.json (merging with what's there).
 
 Run it again any time to add or change a machine.
 """
@@ -22,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lanes"))
 import argus_config as C  # noqa: E402
+import virgil_models as VM  # noqa: E402
 
 SSH = shutil.which("ssh") or r"C:\Windows\System32\OpenSSH\ssh.exe"
 KEYGEN = shutil.which("ssh-keygen") or r"C:\Windows\System32\OpenSSH\ssh-keygen.exe"
@@ -157,6 +161,50 @@ def add_machine(cfg, pub):
     say(f"  Saved {m['label']} ({host}).")
 
 
+def setup_virgil(cfg):
+    """Optional local AI. Writes cfg["virgil"]; never required."""
+    cur = cfg.get("virgil") or {}
+    say("\n== VIRGIL (optional local AI via Ollama) ==")
+    say("He reads the board and explains alarms. Runs on your own PC, nothing leaves it.")
+    url = cur.get("ollama_url") or VM.DEFAULT_URL
+    state, have = VM.ollama_state(url)
+    if state != "running":
+        say("  " + VM.not_running_hint(url))
+    gpu = VM.gpu_summary()
+    model, device, why = VM.suggest(gpu)
+    if gpu:
+        say(f"  GPU: {gpu['name']}, {gpu['total']} MiB")
+    else:
+        say("  No GPU Ollama can use found; VIRGIL would run on the CPU (slower).")
+    if cur.get("model"):
+        say(f"  Now set to: {cur['model']} ({cur.get('device', 'auto')})")
+    say(f"  Suggested: {model} on {device}: {why}")
+    say("  Others: qwen3:4b (2.5 GB), qwen3:8b (5.2 GB), qwen3:14b (9.3 GB), gpt-oss:20b (14 GB)")
+    if not yes("Set VIRGIL up now?", bool(cur.get("model")) or state == "running"):
+        say("  Skipped. VIRGIL sleeps until you type /setup in his chat on the board.")
+        return
+    while True:
+        pick = ask("Model", cur.get("model") or model)
+        if VM.valid_model(pick):
+            break
+        say("  ! Not an Ollama model name (like qwen3:8b).")
+    if ":" not in pick:
+        pick += ":latest"
+    dev = ask("Run on auto (GPU, CPU when VRAM is short), gpu or cpu",
+              cur.get("device") or device).lower()
+    if dev not in ("auto", "gpu", "cpu"):
+        dev = "auto"
+    cfg["virgil"] = dict(cur, enabled=True, model=pick, device=dev)
+    exe = VM.ollama_exe()
+    if pick in have:
+        say(f"  {pick} is already downloaded.")
+    elif exe and state == "running" and yes(f"  Download {pick} now with Ollama?"):
+        subprocess.run([exe, "pull", pick])
+    else:
+        say(f"  Later: `ollama pull {pick}`, or type /use {pick} in VIRGIL's chat.")
+    say(f"  VIRGIL set to {pick} ({dev}).")
+
+
 def main():
     say("== Argus setup ==")
     say(f"Config file: {C.CONFIG_FILE}\n")
@@ -178,6 +226,8 @@ def main():
     pub = ensure_key()
     while yes("\nAdd a machine?", not cfg.get("machines")):
         add_machine(cfg, pub)
+
+    setup_virgil(cfg)
 
     C.CONFIG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     say(f"\nWrote {C.CONFIG_FILE}")

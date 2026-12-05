@@ -21,10 +21,24 @@ lines and virgil_state.json. Adding any action tool needs the owner's OK.
 Persona = PERSONA below; fleet quirks = virgil_notes.md (the owner's file,
 read fresh every call, VIRGIL cannot write it).
 
-GPU manners: keep_alive KEEP_ALIVE (model unloads when idle). Chat refuses
-when the model is cold and VRAM is short. Background jobs (takes, rounds,
-brief) also stand down when the model is cold and the GPU is busy (a game),
-so they never fight a game for the card; a skipped brief retries later.
+OPTIONAL AND DORMANT UNTIL SET UP. config.json "virgil" decides:
+  {"enabled": true, "model": "qwen3:8b", "device": "auto", "ollama_url": ""}
+No model chosen = VIRGIL sleeps: no loops touch Ollama, and anything typed
+to him gets the setup card instead. Setup lives in his own chat box:
+  /setup            Ollama state, your GPU, the suggested model, commands
+  /use <model>      pick a model (pulls it through Ollama if missing)
+  /auto /gpu /cpu   where it runs: auto = GPU, CPU when VRAM is short
+  /off  /on         put him to sleep / wake him
+  /status           what he runs right now
+The first-run wizard (argus_setup.py) offers the same pick. Suggestions by
+VRAM come from virgil_models.py.
+
+GPU manners: keep_alive KEEP_ALIVE (model unloads when idle). The VRAM a
+cold model needs comes from the chosen model (Ollama's size, learned from
+/api/ps once loaded). Short on VRAM: device "gpu" refuses, "auto" answers
+chat on the CPU, "cpu" never touches the GPU. Background jobs (takes,
+rounds, brief) stand down when the model is cold and the GPU is short or
+busy, so they never fight a game for the card; a skipped brief retries.
 
 Composer wiring (all of it, unchanged since LOCAL AI):
     import local_ai
@@ -45,6 +59,7 @@ from pathlib import Path
 import overwatch_auth
 
 import argus_config as _cfg
+import virgil_models as vm
 
 LANES = _cfg.LANES_DIR
 ACTIVITY = _cfg.hud_dir() / "activity.log"
@@ -61,12 +76,8 @@ RAIL_ROUND = "VIRGIL ROUND"
 RAIL_BRIEF = "VIRGIL BRIEF"
 ALARM_TASK = "ARGUS ROUND"    # rulebook alarms, written by the composer
 
-OLLAMA = "http://127.0.0.1:11434"
-MODEL = "gpt-oss:20b"          # MoE, ~12 GB in VRAM at 8k ctx, solid tool calls
 NUM_CTX = 8192
 KEEP_ALIVE = "5m"              # unload after 5 idle minutes
-THINK = "low"                  # gpt-oss reasoning effort: low = fast
-NEED_FREE_MIB = 12800          # VRAM the model needs when it has to load
 GAME_GPU_UTIL = 40             # cold model + GPU this busy = a game; stand down
 MAX_ROUNDS = 6                 # tool-call rounds per question
 TIMEOUT = 180                  # seconds per Ollama call
@@ -109,7 +120,53 @@ _STATS = {"asked": 0, "takes": 0, "rounds": 0, "briefs": 0}
 _SCHED = {"next_round": None}  # survives a hot reload (adopt)
 _TAKE = {"pos": None}          # activity.log read position, ditto
 _STOP = threading.Event()      # set by virgil_host when this copy is replaced
-_SHARED = ("_GEN", "_CHAT_PENDING", "_RAIL_LOCK", "_STATS", "_SCHED", "_TAKE")
+_SHARED = ("_GEN", "_CHAT_PENDING", "_RAIL_LOCK", "_STATS", "_SCHED", "_TAKE",
+           "_PULL")
+_PULL = {"model": None}        # a /use download in flight
+_CAPS = {}                     # model -> set of Ollama capabilities
+
+
+# ---------------------------------------------------------------- config ---
+VCFG_DEFAULT = {"enabled": False, "model": "", "device": "auto",
+                "ollama_url": ""}
+DEVICES = ("auto", "gpu", "cpu")
+
+
+def _vcfg():
+    """config.json "virgil", read live (edits apply without a restart)."""
+    c = dict(VCFG_DEFAULT)
+    raw = _cfg.load().get("virgil")
+    if isinstance(raw, dict):
+        c.update({k: v for k, v in raw.items() if k in VCFG_DEFAULT})
+    if not vm.valid_model(c["model"]):
+        c["model"] = ""
+    if c["device"] not in DEVICES:
+        c["device"] = "auto"
+    url = str(c["ollama_url"] or "").strip()
+    c["ollama_url"] = url if url.startswith(("http://", "https://")) else vm.DEFAULT_URL
+    return c
+
+
+def _model():
+    return _vcfg()["model"]
+
+
+def _ollama():
+    return _vcfg()["ollama_url"]
+
+
+def enabled():
+    c = _vcfg()
+    return bool(c["enabled"] and c["model"])
+
+
+def _set_vcfg(**kw):
+    def fn(cfg):
+        v = cfg.get("virgil") if isinstance(cfg.get("virgil"), dict) else {}
+        v = dict(VCFG_DEFAULT, **v)
+        v.update(kw)
+        cfg["virgil"] = v
+    _cfg.edit(fn)
 
 
 # ---------------------------------------------------------------- wiring ---
@@ -147,8 +204,12 @@ def _wire(log=None, snapshot=None, console=None):
         _log(f"could not register with lumo_uplink: {e!r}")
     _start("virgil-takes", _take_loop)
     _start("virgil-reports", _report_loop)
-    _log(f"on watch: model {MODEL}, takes + rounds every "
-         f"{ROUND_SECS // 60} min + brief {BRIEF_HOUR:02d}:00")
+    c = _vcfg()
+    if enabled():
+        _log(f"on watch: model {c['model']} ({c['device']}), takes + rounds "
+             f"every {ROUND_SECS // 60} min + brief {BRIEF_HOUR:02d}:00")
+    else:
+        _log("asleep: not set up (type /setup in the VIRGIL chat)")
 
 
 def _start(name, fn):
@@ -427,7 +488,7 @@ def _run_tool(name, args):
 # ---------------------------------------------------------------- ollama ---
 def _api(path, body=None, timeout=TIMEOUT):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(OLLAMA + path, data,
+    req = urllib.request.Request(_ollama() + path, data,
                                  {"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -449,36 +510,109 @@ class OllamaError(Exception):
 
 
 def _gpu():
+    return vm.nvidia()
+
+
+def _model_info(model):
+    """(present, size_bytes) from /api/tags."""
+    for m in _api("/api/tags", timeout=5).get("models", []):
+        if model in (m.get("name"), m.get("model")):
+            return True, m.get("size")
+    return False, None
+
+
+def _caps(model):
+    """Ollama capabilities of the model ('tools', 'thinking', ...), cached.
+    Old Ollama without the field: assume tools, no thinking flag."""
+    if model not in _CAPS:
+        try:
+            info = _api("/api/show", {"model": model}, timeout=10)
+            caps = info.get("capabilities")
+            _CAPS[model] = set(caps) if caps is not None else {"tools"}
+        except Exception:
+            return {"tools"}
+    return _CAPS[model]
+
+
+def _need(model, size=None):
+    learned = (_load_state().get("need_mib") or {}).get(model)
+    return vm.need_mib(model, size, learned)
+
+
+def _learn_need(model):
+    """Ollama's own size_vram for a warm, fully-on-GPU model is the truth;
+    keep it so the next cold-start check is exact."""
     try:
-        r = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.used,memory.total,"
-             "utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=8, creationflags=0x08000000)
-        used, total, util, temp = [x.strip() for x in
-                                   r.stdout.strip().splitlines()[0].split(",")]
-        return {"used": int(used), "total": int(total), "util": int(util),
-                "temp": temp}
+        for m in _api("/api/ps", timeout=5).get("models", []):
+            if model in (m.get("name"), m.get("model")) and m.get("size_vram") \
+                    and m.get("size_vram") >= (m.get("size") or 0):
+                mib = int(m["size_vram"] / 2**20) + 256
+                st = _load_state()
+                needs = st.setdefault("need_mib", {})
+                if needs.get(model) != mib:
+                    needs[model] = mib
+                    _save_state(st)
     except Exception:
-        return None
+        pass
+
+
+def _placement():
+    return (_SCHED.get("placement") or {})
 
 
 def _preflight(background=False):
-    """(ok, why). Ollama up, model present, and room on the GPU to load it.
-    background=True also stands down for a busy GPU (a game) when cold."""
+    """(ok, why). why = "warm", "cold" (GPU / Ollama decides) or "cpu" (load
+    with num_gpu 0). Asleep, Ollama down or model missing -> (False, hint).
+    background=True also stands down when the GPU is short or busy (a game)
+    and the model is cold."""
+    c = _vcfg()
+    model = c["model"]
+    if not (c["enabled"] and model):
+        return False, "VIRGIL is asleep (not set up). Type /setup in his chat"
     try:
         ps = _api("/api/ps", timeout=5)
     except Exception:
-        return False, "Ollama is not running (start the Ollama app)"
-    if any(m.get("name") == MODEL or m.get("model") == MODEL
+        return False, vm.not_running_hint(c["ollama_url"])
+    if any(model in (m.get("name"), m.get("model"))
            for m in ps.get("models", [])):
         return True, "warm"
+    present, size = _model_info(model)
+    if not present:
+        return False, (f"model {model} isn't downloaded yet. Type /use {model} "
+                       "to fetch it, or /setup to pick another")
+    if c["device"] == "cpu":
+        return True, "cpu"
     g = _gpu()
-    if g and g["total"] - g["used"] < NEED_FREE_MIB:
-        return False, (f"GPU busy: {g['total'] - g['used']} MiB free, model "
-                       f"needs ~{NEED_FREE_MIB} MiB. Close the game or try later")
+    need = _need(model, size)
+    short = bool(g and need and g["total"] - g["used"] < need)
+    if short:
+        free = g["total"] - g["used"]
+        msg = (f"GPU memory in use by other apps: {free} MiB free, {model} "
+               f"needs ~{need} MiB")
+        if background:
+            return False, msg + ", standing down"
+        if c["device"] == "gpu":
+            return False, (msg + ". Free some up, pick a smaller model "
+                           "(/setup), or allow CPU fallback (/auto)")
+        return True, "cpu"
     if background and g and g["util"] >= GAME_GPU_UTIL:
         return False, f"GPU at {g['util']}% (game?), standing down"
     return True, "cold"
+
+
+def _run(why, fn, *a):
+    """Run fn(*a) (a model call chain) with the placement preflight chose.
+    Caller holds _GEN. A cold GPU load teaches us the model's real VRAM."""
+    model = _model()
+    pl = _placement()
+    if why == "cpu":
+        _SCHED["placement"] = {"model": model, "num_gpu": 0}
+    elif why == "cold" or pl.get("model") != model:
+        _SCHED["placement"] = {"model": model, "num_gpu": None}
+    out = fn(*a)
+    if why == "cold":
+        _learn_need(model)
+    return out
 
 
 def _chat(body, retries=2):
@@ -500,13 +634,25 @@ def ask(question, system=None, max_rounds=MAX_ROUNDS, tools=True):
     tools=False sends no tool specs (facts already in the question), which
     takes the tool-call parser, and its 500s, out of the picture.
     Caller holds _GEN."""
+    model = _model()
+    caps = _caps(model)
+    if tools and "tools" not in caps:
+        # model can't call tools: hand it the facts up front instead
+        question = (question + "\n\n[Board status now: " + t_board_status()[:3000]
+                    + "]\n[Recent rail lines:\n" + t_read_alerts(30)[-2000:] + "]")
+        tools = False
     msgs = [{"role": "system", "content": system or _system()},
             {"role": "user", "content": question}]
     used = []
+    opts = {"num_ctx": NUM_CTX, "temperature": 0.2}
+    pl = _placement()
+    if pl.get("model") == model and pl.get("num_gpu") is not None:
+        opts["num_gpu"] = pl["num_gpu"]     # keep a CPU load where it is
     for _ in range(max_rounds):
-        body = {"model": MODEL, "messages": msgs,
-                "stream": False, "keep_alive": KEEP_ALIVE, "think": THINK,
-                "options": {"num_ctx": NUM_CTX, "temperature": 0.2}}
+        body = {"model": model, "messages": msgs,
+                "stream": False, "keep_alive": KEEP_ALIVE, "options": opts}
+        if "thinking" in caps:   # gpt-oss takes a level; others on/off
+            body["think"] = "low" if model.startswith("gpt-oss") else False
         if tools:
             body["tools"] = _tool_specs()
         r = _chat(body)
@@ -544,12 +690,21 @@ def _lines(text, limit=10):
 
 
 # ------------------------------------------------------------------ chat ---
+_WAKE = {"cold": "  (waking up)", "cpu": "  (waking up on the CPU, slower)"}
+
+
 def send(text):
     """lumo_uplink target. Runs on the uplink worker thread, so it only
     checks and hands off; the answer is posted to the rail when ready.
     Returns (ok, detail) for the UPLINK job."""
     if not overwatch_auth.unlocked():
         return False, "board is locked"
+    text = str(text or "").strip()
+    if text.startswith("/"):
+        return command(text)
+    if not enabled():
+        _setup_card("VIRGIL is asleep: no model picked yet.")
+        return True, "VIRGIL isn't set up yet, setup steps are on his tab"
     if _CHAT_PENDING[0] >= 2:
         return False, "VIRGIL already has two questions queued"
     try:
@@ -561,14 +716,172 @@ def send(text):
     _CHAT_PENDING[0] += 1
     threading.Thread(target=_answer, args=(text, why), daemon=True,
                      name="virgil-chat").start()
-    return True, f"handed to {NAME}" + (" (waking up)" if why == "cold" else "")
+    return True, f"handed to {NAME}" + _WAKE.get(why, "")
+
+
+# ----------------------------------------------------------------- setup ---
+HELP = ("Commands: /use <model> (downloads it if needed), /auto /gpu /cpu "
+        "(where it runs), /off /on, /status, /setup.")
+
+
+def _say(lines, head="setup", done="that's the setup, choom"):
+    rail(RAIL_CHAT, "TASK", head)
+    for l in lines:
+        rail(RAIL_CHAT, "STEP", l)
+    rail(RAIL_CHAT, "DONE", done)
+
+
+def _setup_lines():
+    c = _vcfg()
+    state, have = vm.ollama_state(c["ollama_url"])
+    g = vm.gpu_summary()
+    model, device, why = vm.suggest(g)
+    out = []
+    if g:
+        free = f", {g['free']} MiB free right now" if g.get("free") is not None else ""
+        out.append(f"GPU: {g['name']}, {g['total']} MiB{free}")
+    else:
+        out.append("GPU: none found that Ollama can use, VIRGIL would run on the CPU")
+    if state == "running":
+        out.append("Ollama: running, models here: " + (", ".join(have[:8]) or "none yet"))
+    else:
+        out.append("Ollama: " + vm.not_running_hint(c["ollama_url"]))
+    if c["model"]:
+        out.append(f"Now: {c['model']} on {c['device']}, "
+                   + ("on watch" if c["enabled"] else "asleep (/on wakes him)"))
+    out.append(f"Suggested: /use {model}" + (" cpu" if device == "cpu" else "")
+               + f"  ({why})")
+    out.append("Smaller cards: qwen3:4b (2.5 GB), qwen3:8b (5.2 GB), qwen3:14b "
+               "(9.3 GB), gpt-oss:20b (14 GB). Any Ollama model name works.")
+    out.append(HELP)
+    return out
+
+
+def _setup_card(first=None):
+    _say(([first] if first else []) + _setup_lines())
+
+
+def command(text):
+    """/setup, /use <model> [auto|gpu|cpu], /auto, /gpu, /cpu, /on, /off,
+    /status. Returns (ok, detail) for the UPLINK job."""
+    parts = text[1:].split()
+    cmd = (parts[0].lower() if parts else "setup")
+    arg = parts[1:]
+    try:
+        if cmd in ("setup", "help", "models"):
+            _setup_card()
+            return True, "setup shown on VIRGIL's tab"
+        if cmd == "status":
+            c = _vcfg()
+            ok, why = _preflight() if enabled() else (False, "asleep")
+            _say([f"model {c['model'] or '(none)'}, device {c['device']}, "
+                  + ("on watch" if enabled() else "asleep"),
+                  f"right now: {why}" if not ok else f"ready ({why})",
+                  f"answered {_STATS['asked']}, takes {_STATS['takes']}, "
+                  f"rounds {_STATS['rounds']}, briefs {_STATS['briefs']}"],
+                 head="status", done="that's me")
+            return True, "status on VIRGIL's tab"
+        if cmd in DEVICES:
+            _set_vcfg(device=cmd)
+            return True, {"auto": "runs on the GPU, falls back to CPU when VRAM is short",
+                          "gpu": "GPU only, refuses when VRAM is short",
+                          "cpu": "CPU only (slower, leaves the GPU alone)"}[cmd]
+        if cmd == "off":
+            _set_vcfg(enabled=False)
+            return True, "VIRGIL is asleep. /on wakes him"
+        if cmd == "on":
+            if not _vcfg()["model"]:
+                _setup_card("Pick a model first.")
+                return False, "no model picked yet: /use <model>"
+            _set_vcfg(enabled=True)
+            return True, f"VIRGIL on watch with {_model()}"
+        if cmd == "use":
+            return _use(arg)
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}"
+    return False, f"unknown command /{cmd}. " + HELP
+
+
+def _use(arg):
+    if not arg:
+        _setup_card("Which model? e.g. /use qwen3:8b")
+        return False, "no model named"
+    model = arg[0].strip()
+    if ":" not in model:
+        model += ":latest"
+    if not vm.valid_model(model):
+        return False, f"'{arg[0][:40]}' isn't a valid Ollama model name"
+    device = arg[1].lower() if len(arg) > 1 else None
+    if device and device not in DEVICES:
+        return False, f"device must be auto, gpu or cpu, not '{device[:10]}'"
+    url = _vcfg()["ollama_url"]
+    state, have = vm.ollama_state(url)
+    if state != "running":
+        return False, vm.not_running_hint(url)
+    kw = {"model": model}
+    if device:
+        kw["device"] = device
+    if model in have:
+        _set_vcfg(enabled=True, **kw)
+        return True, f"VIRGIL on watch with {model}"
+    if _PULL["model"]:
+        return False, f"already downloading {_PULL['model']}, wait for it"
+    _PULL["model"] = model
+    threading.Thread(target=_pull, args=(model, kw), daemon=True,
+                     name="virgil-pull").start()
+    return True, f"downloading {model} through Ollama, progress on VIRGIL's tab"
+
+
+def _pull(model, kw):
+    """Stream /api/pull, post progress every ~10%, switch over when done.
+    Only ever runs on the owner's own /use."""
+    rail(RAIL_CHAT, "TASK", f"downloading {model}")
+    last = -10
+    try:
+        req = urllib.request.Request(
+            _ollama() + "/api/pull",
+            json.dumps({"model": model, "stream": True}).encode(),
+            {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            for raw in r:
+                try:
+                    ev = json.loads(raw)
+                except ValueError:
+                    continue
+                if ev.get("error"):
+                    raise RuntimeError(ev["error"])
+                tot, got = ev.get("total"), ev.get("completed")
+                if tot and got:
+                    pct = int(got * 100 / tot)
+                    if pct >= last + 10:
+                        last = pct - pct % 10
+                        rail(RAIL_CHAT, "STEP",
+                             f"{model}: {pct}% of {tot / 1e9:.1f} GB")
+                if ev.get("status") == "success":
+                    break
+        _set_vcfg(enabled=True, **kw)
+        rail(RAIL_CHAT, "DONE", f"{model} is in. VIRGIL on watch, ask away")
+        _log(f"pulled {model}, now on watch")
+    except Exception as e:
+        why = getattr(e, "reason", None) or e
+        if isinstance(e, urllib.error.HTTPError):
+            try:
+                why = json.loads(e.read() or b"{}").get("error") or why
+            except Exception:
+                pass
+        rail(RAIL_CHAT, "ERROR", f"download of {model} failed: {why}"
+             + (" (check the name at ollama.com/library)"
+                if "not found" in str(why).lower() or "manifest" in str(why).lower()
+                else ""))
+        _log(f"pull {model} FAILED: {e!r}")
+    finally:
+        _PULL["model"] = None
 
 
 def _answer(text, why):
     t0 = time.time()
     try:
-        rail(RAIL_CHAT, "TASK", f"Q: {text[:240]}"
-             + ("  (waking up)" if why == "cold" else ""))
+        rail(RAIL_CHAT, "TASK", f"Q: {text[:240]}" + _WAKE.get(why, ""))
         alarms = [l.split("|", 2)[2] for l in t_read_alerts(150).splitlines()
                   if l.startswith(("WARN|", "ERROR|")) and l.count("|") >= 2
                   and l.split("|")[1] == ALARM_TASK][-5:]
@@ -577,7 +890,7 @@ def _answer(text, why):
                "\n(Answer in at most 6 short lines. Never call things all "
                "good while an alarm above is unexplained.)")
         with _GEN:
-            answer, used = ask(text + ctx)
+            answer, used = _run(why, ask, text + ctx)
         if used:
             rail(RAIL_CHAT, "STEP", "checked: " + ", ".join(dict.fromkeys(used)))
         for line in _lines(answer or "(no answer)"):
@@ -651,6 +964,8 @@ def _take_loop():
         try:
             alarms, pos = _new_alarms(pos)
             _TAKE["pos"] = pos
+            if not enabled():
+                continue                       # asleep: skip, stay in sync
             for sev, alarm in alarms:
                 if _STOP.is_set():
                     return
@@ -666,7 +981,7 @@ def _take_loop():
                     continue
                 stamps.append(now)
                 with _GEN:
-                    line = take(sev, alarm)
+                    line = _run(why, take, sev, alarm)
                 rail(RAIL_ALERT, sev, f"re: {alarm[:40]}, {line}")
                 _STATS["takes"] += 1
                 _log(f"take on '{alarm[:60]}' posted")
@@ -801,6 +1116,9 @@ def _report_loop():
             return
         _SCHED["next_round"] = time.time()
     while not _STOP.is_set():
+        if not enabled():
+            _STOP.wait(60)
+            continue
         try:
             now = datetime.datetime.now()
             st = _load_state()
@@ -810,7 +1128,7 @@ def _report_loop():
                 ok, why = _preflight(background=True)
                 if ok:
                     with _GEN:
-                        lines = morning_brief()
+                        lines = _run(why, morning_brief)
                     rail(RAIL_BRIEF, "TASK",
                          f"morning brief {now.strftime('%a %d %b')}")
                     for l in lines:
@@ -827,7 +1145,7 @@ def _report_loop():
                 ok, why = _preflight(background=True)
                 if ok:
                     with _GEN:
-                        ev, line = round_report()
+                        ev, line = _run(why, round_report)
                     rail(RAIL_ROUND, ev, line)
                     _STATS["rounds"] += 1
                     _log(f"round report posted ({ev})")

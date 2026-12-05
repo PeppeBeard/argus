@@ -52,6 +52,24 @@ Press **ADD +** in the board header:
 All of it is saved in `config.json` (`machines`, `lanes`, `roles`) and goes live
 without restarting the board. New machines also show up in the terminal's **+** menu.
 
+### VIRGIL, the local AI (optional)
+
+VIRGIL runs on [Ollama](https://ollama.com/download) on your own PC and stays
+asleep until you pick a model. Open his tab on the rail and type `/setup`: he
+shows your GPU, whether Ollama is running, and a model that fits your card.
+
+| Your GPU memory | Suggested | Download |
+|---|---|---|
+| 16 GB+ | `gpt-oss:20b` | 14 GB |
+| 12 GB | `qwen3:14b` | 9.3 GB |
+| 8 GB | `qwen3:8b` | 5.2 GB |
+| 4-6 GB, or no GPU | `qwen3:4b` (on CPU without a GPU) | 2.5 GB |
+
+`/use <model>` picks one and downloads it through Ollama if needed (any Ollama
+model works). `/auto` uses the GPU and falls back to the CPU when other apps hold
+the VRAM, `/gpu` never falls back, `/cpu` leaves the GPU alone. `/off` puts him to
+sleep. The setup wizard offers the same pick.
+
 Re-run setup any time: `%LOCALAPPDATA%\Argus\app\.venv\Scripts\python argus_setup.py`.
 Optional board login: `python auth\argus-user.py add <name>`.
 

@@ -40,6 +40,7 @@
   "nas_share_drive": "",
   "portfolio": [],
   "market": {"base": "SEK"},
+  "virgil": {"enabled": false, "model": "", "device": "auto", "ollama_url": ""},
   "hud_dir": "",
   "terminal_cwd": ""
 }

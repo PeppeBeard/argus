@@ -60,6 +60,10 @@ DEFAULTS = {
     # {"nas": "garage_pi"}. A type with no entry falls back to the machine
     # whose key equals the type (what `argus setup` writes); null = off.
     "roles": {},
+    # VIRGIL, the optional local AI (Ollama). Asleep until a model is set:
+    # {"enabled": true, "model": "qwen3:8b", "device": "auto"|"gpu"|"cpu",
+    #  "ollama_url": ""}. Type /setup in his chat, or run argus_setup.py.
+    "virgil": {},
 }
 
 _LOCK = threading.Lock()
