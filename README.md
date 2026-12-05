@@ -15,7 +15,7 @@ to choke on, and you can read every line before you run it.
 Open PowerShell (no admin needed) and run:
 
 ```powershell
-irm https://raw.githubusercontent.com/PeppeBeard/argus/v0.1.1-alpha/install.ps1 | iex
+irm https://raw.githubusercontent.com/PeppeBeard/argus/v0.1.2-alpha/install.ps1 | iex
 ```
 
 Prefer to read it first? Download [`install.ps1`](install.ps1), read it, run `.\install.ps1`.

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.2-alpha - 2026-12-05
+
+- Security hardening from a pre-release audit: safer folder downloads in FILES, escaped remote text in tiles, stricter host and user checks
+- Installer pinned to the release tag, with hash-locked Python dependencies
+- Now MIT licensed, in a fresh public-ready repository
+- Stronger pre-push privacy scan (fund names, tickers, commit messages, images)
+
 ## v0.1.1-alpha - 2026-12-05
 
 - Glass panels no longer go missing, and the whole window stops flickering
