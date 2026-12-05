@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.3-alpha hotfix 1 - 2026-12-05
+
+- Taskbar shows the Argus eye instead of the Python icon (the window and the Start Menu shortcut now carry the Argus app ID)
+- Installer skips the Microsoft Store build of Python, which runs sandboxed
+- Small fixes now ship as hotfixes of the current version
+
 ## v0.1.3-alpha - 2026-12-05
 
 - VIRGIL works on any PC: he sleeps until you pick a model, /setup in his chat suggests one that fits your GPU, /use downloads it
