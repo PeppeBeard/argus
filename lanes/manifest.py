@@ -24,9 +24,11 @@ LANES = [
     "torrentpi",
     "stock",
     "files",
+    "gripe",
 ]
 ENABLE_KATANA = True                      # this PC: always on
 ENABLE_NAS = _has("nas")
 ENABLE_TORRENTPI = _has("torrentpi")
 ENABLE_STOCK = True                       # always offer MARKET in ADD+ (empty book = watchlist only)
 ENABLE_FILES = ENABLE_NAS or ENABLE_TORRENTPI
+ENABLE_GRIPE = True                         # VIRGIL's to-do list (G.R.I.P.E. BOARD)
