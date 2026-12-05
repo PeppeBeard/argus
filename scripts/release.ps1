@@ -155,7 +155,7 @@ Update: re-run the installer (one line, on the site) - your settings stay put.
 Get it: https://argus.othersite.net
 Bugs and ideas: https://github.com/PeppeBeard/argus/issues
 
-Free, open source, no telemetry. Thanks for keeping it going.
+Vibecoded with Claude, made with a lot of heart. Free, open source, no telemetry. Thanks for keeping it going.
 "@ | Set-Content $kofi -Encoding utf8
 # The image path stays on the console only: the draft gets pasted into Ko-fi
 # verbatim, and a local path would publish your Windows user name.

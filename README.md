@@ -13,6 +13,14 @@ and you can read every line before you run it.
 > Status: **alpha (v0.1.3-alpha.1)**. It works on the author's fleet and a few
 > friends' PCs, it has rough edges, and bug reports are very welcome.
 
+### Built with AI, made with heart
+
+Argus is vibecoded: every line was written with Claude, Anthropic's AI, and
+steered, tested and lived with by one person on a real home lab. The code is
+AI-built; the ideas, the taste and the stubbornness are human. It's open source
+so you can read all of it, and if something looks off, an issue is the best
+compliment you can give.
+
 ## Install
 
 Open PowerShell (no admin needed) and run:
