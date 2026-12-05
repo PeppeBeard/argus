@@ -1,11 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- VIRGIL works on any PC: asleep until you pick a model, `/setup` in his chat suggests one for your GPU (qwen3:4b / 8b / 14b, gpt-oss:20b) and `/use` downloads it
-- VIRGIL's GPU check is sized from the model you picked, says "GPU memory in use by other apps" instead of blaming a game, and can fall back to the CPU (`/auto`, `/gpu`, `/cpu`)
-- Clear hint when Ollama isn't installed or isn't running; the setup wizard offers VIRGIL as an optional step
-
 ## v0.1.2-alpha - 2026-12-05
 
 - Security hardening from a pre-release audit: safer folder downloads in FILES, escaped remote text in tiles, stricter host and user checks
