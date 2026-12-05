@@ -105,7 +105,10 @@ if (Test-Path (Join-Path $SiteDir 'site.config.js')) {
         Write-Text $cj (ConvertTo-Json -InputObject $log -Depth 4)
     }
     Write-Host "site updated: $sc, $cj"
-    if ($Deploy) { Push-Location $SiteDir; try { Run npx wrangler deploy } finally { Pop-Location } }
+    # npx.cmd, not npx: in Windows PowerShell `npx` resolves to npx.ps1, which rebuilds its
+    # arguments by re-parsing the caller's statement text. Through Run that text is
+    # `& $exe @args`, so npx got no arguments, opened an interactive shell and exited 0.
+    if ($Deploy) { Push-Location $SiteDir; try { Run npx.cmd wrangler deploy } finally { Pop-Location } }
     else { Write-Host 'not deployed (add -Deploy, or run: npx wrangler deploy in the site folder)' }
 } else { Write-Host "no site at $SiteDir - skipped" }
 
