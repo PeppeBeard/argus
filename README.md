@@ -12,7 +12,7 @@ Free and MIT licensed. No telemetry: nothing about you or your machines leaves
 your PC. Runs from source, so there's no packed .exe for antivirus to choke on,
 and you can read every line before you run it.
 
-> Status: **alpha (v0.1.3-alpha.3)**. It works on the author's fleet and a few
+> Status: **alpha (v0.1.3-alpha.4)**. It works on the author's fleet and a few
 > friends' PCs, it has rough edges, and bug reports are very welcome.
 
 ### Built with AI, made with heart
@@ -28,7 +28,7 @@ compliment you can give.
 Open PowerShell (no admin needed) and run:
 
 ```powershell
-irm https://raw.githubusercontent.com/PeppeBeard/argus/v0.1.3-alpha.3/install.ps1 | iex
+irm https://raw.githubusercontent.com/PeppeBeard/argus/v0.1.3-alpha.4/install.ps1 | iex
 ```
 
 Prefer to read it first? Download [`install.ps1`](install.ps1), read it, run `.\install.ps1`.

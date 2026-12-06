@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.3-alpha hotfix 4 - 2026-12-06
+
+- Updating no longer leaves your board shut down: a running board restarts by itself
+- VIRGIL answers fact questions from the board's own data, tags his sources and fact-checks his answers
+- VIRGIL reads the MARKET lane's live numbers (shows 'no data' instead of 0)
+- VIRGIL checks himself every hour and can fix a few known problems from a fixed menu
+- VIRGIL the butler: asks before acting with approve cards, tidies his own G.R.I.P.E. list
+- VIRGIL can speak: /voice on uses Windows' own voice (Piper is optional), /mute for an hour of quiet
+
 ## v0.1.3-alpha hotfix 3 - 2026-12-06
 
 - Rail chat: you can select and copy message text, and each message shows its time
