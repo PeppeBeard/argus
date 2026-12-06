@@ -299,6 +299,53 @@ def collect(ctx):
     return d
 
 
+# ------------------------------------------------- commands (lane_cmd) ---
+# Board buttons and VIRGIL butler approvals land here. Each op runs ONE
+# exact sudo line that must match /etc/sudoers.d/60-overwatch on the Pi word
+# for word (exact-arg, least privilege). Nothing else is reachable: no
+# arguments, no free text. `docker start` is NOT allowed by sudo on the Pi,
+# so there is no start op on purpose.
+COMMANDS = {
+    "stop_qbit": "sudo -n /usr/bin/docker stop qbittorrent",
+}
+
+
+def _ssh_rc(line, timeout_s=30):
+    """(returncode, combined output) for one whitelisted line."""
+    r = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+         "-o", "StrictHostKeyChecking=accept-new",
+         f"{SSH_USER}@{NET_HOST}", line],
+        capture_output=True, text=True, timeout=timeout_s,
+        creationflags=_CREATE_NO_WINDOW)
+    return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
+
+
+def command(cmd, *_):
+    """lane_cmd('torrentpi', '{"op": "stop_qbit"}') -> one exact sudo line."""
+    import json as _json
+    try:
+        req = _json.loads(cmd)
+        op = req.get("op") if isinstance(req, dict) else None
+    except (TypeError, ValueError):
+        op = None
+    line = COMMANDS.get(op)
+    if not line:
+        return {"ok": False, "msg": f"unknown command {op!r}"}
+    if not NET_HOST:
+        return {"ok": False, "msg": "TorrentPi has no host configured"}
+    try:
+        rc, out = _ssh_rc(line)
+    except Exception as e:
+        return {"ok": False, "msg": f"transport: {type(e).__name__}"}
+    refused = "password is required" in out or "not allowed" in out
+    ok = rc == 0 and not refused and "qbittorrent" in out
+    return {"ok": ok, "refused": refused,
+            "msg": ("qBittorrent stopped" if ok else
+                    "sudo refused (check 60-overwatch)" if refused else
+                    f"stop failed: {out[-160:]}")}
+
+
 CSS = lane_layout.css("#ltorrentpi") + """
 /* torrentpi lane extras (engine owns the uniform classes) */
 #ltorrentpi .tp-tag { display:inline-block; font-size:9px; letter-spacing:1px;

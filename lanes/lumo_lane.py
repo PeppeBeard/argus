@@ -113,6 +113,18 @@ CSS = """
 .lr-src.smart, .lr-src.board { border-color:var(--yellow); color:var(--yellow); }
 .lr-src.note, .lr-src.memory { border-color:var(--purple); color:var(--purple); }
 .lr-op { opacity:.55; font-style:italic; }
+.lr-ask { max-width:88%; font-size:11px; line-height:1.4; padding:6px 8px; border-radius:8px;
+          background:rgba(255,255,255,.035); border:1px solid rgba(240,205,211,.16); }
+.lr-ask.live { border-color:var(--yellow); }
+.lr-askh { font-size:8px; letter-spacing:1px; text-transform:uppercase; color:var(--dim); }
+.lr-aska { color:var(--text); font-weight:bold; margin:2px 0; }
+.lr-aske, .lr-askw, .lr-askr { font-size:10px; margin-top:2px; }
+.lr-askr { color:var(--yellow); }
+.lr-askb { display:flex; gap:6px; margin-top:5px; }
+.lr-askb button { font:inherit; font-size:9px; letter-spacing:1px; padding:2px 8px; cursor:pointer;
+                  background:transparent; color:var(--text); border:1px solid var(--dim); border-radius:4px; }
+.lr-chip.lr-mute { margin-left:auto; font-size:8px; opacity:.7; }
+.lr-askb button.lr-ok { border-color:var(--yellow); color:var(--yellow); }
 .lr-unv { color:var(--yellow); }
 /* hotfix: message text is selectable/copyable (the rail no longer redraws
    under an active selection, see lrRender) */
@@ -221,7 +233,9 @@ if(LR.q == null) LR.q = '';
 if(!LR.targets) LR.targets = [{id:'local', label:'VIRGIL', offline:true}];
 if(!LR.tgt){ try{ LR.tgt = localStorage.getItem('upTarget') || 'local'; }catch(e){ LR.tgt = 'local'; } }
 LR.TABS = ['chat', 'alerts', 'jobs'];
-LR.CHAT_TASKS = {'UPLINK':1, 'LUMO REPLY':1, 'LOCAL AI':1, 'VIRGIL':1, 'VIRGIL BRIEF':1};
+LR.CHAT_TASKS = {'UPLINK':1, 'LUMO REPLY':1, 'LOCAL AI':1, 'VIRGIL':1, 'VIRGIL BRIEF':1, 'VIRGIL ASK':1};
+if(!LR.askClicked) LR.askClicked = {};   /* butler proposals approved in THIS window */
+if(!LR.askRan) LR.askRan = {};
 
 function lrApi(){ return (window.pywebview && window.pywebview.api) || null; }
 function lrEsc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
@@ -318,7 +332,7 @@ function lrParse(lines){
 }
 
 function lrBuildChat(evs){
-  var conv = {}, pend = {}, cur = null, brief = null;
+  var conv = {}, pend = {}, cur = null, brief = null, asks = {};
   function push(id, m){ (conv[id] = conv[id] || []).push(m); return m; }
   var vid = lrLabelToId('VIRGIL');
   if(!LR.targets.some(function(t){ return t.id === vid; })) vid = lrLabelToId('LOCAL AI');
@@ -339,6 +353,21 @@ function lrBuildChat(evs){
       }
     } else if(e.task === 'LUMO REPLY'){
       push('lumo', {role:'ai', who:'LUMO', text:e.msg, ts:e.ts, id:e.id, err:e.ev === 'ERROR'});
+    } else if(e.task === 'VIRGIL ASK'){   /* butler proposal card */
+      var am = /^id=([0-9a-f]{4,12})\s+([\s\S]*)$/.exec(e.msg);
+      if(!am) continue;
+      if(e.ev === 'TASK'){
+        var pm = /^act=(\w+) target=([\w-]+) :: ([\s\S]*)$/.exec(am[2]);
+        if(!pm) continue;
+        var seg = pm[3].split(' :: ');
+        asks[am[1]] = push(vid, {role:'ask', id:e.id, aid:am[1], act:pm[1], target:pm[2],
+          label:seg[0] || '', evidence:(seg[1] || '').replace(/^evidence: /, ''),
+          why:seg[2] || '', ts:e.ts, state:'open'});
+      } else if(asks[am[1]]){
+        var c = asks[am[1]], gm = /^go call=(\S+)$/.exec(am[2]);
+        if(e.ev === 'STEP' && gm){ c.state = 'approved'; lrAskGo(am[1], gm[1]); }
+        else if(e.ev === 'DONE'){ c.state = 'closed'; c.result = am[2]; }
+      }
     } else if(e.task === 'VIRGIL BRIEF'){
       if(e.ev === 'TASK' || !brief){
         brief = push(vid, {role:'ai', who:'VIRGIL · BRIEF', brief:true, head:'', parts:[],
@@ -367,7 +396,7 @@ function lrBuildChat(evs){
         m.text = (m.head ? m.head + '\n' : '') + m.parts.join('\n');
         if(m.busy && m.ts != null && now - m.ts > 600){ m.busy = false; m.meta = 'no answer came back'; m.err = true; }
       }
-      m.uid = m.id + (m.busy ? '~' : '') + (m.st ? ':' + m.st : '');
+      m.uid = m.id + (m.busy ? '~' : '') + (m.st ? ':' + m.st : '') + (m.role === 'ask' ? ':' + m.state : '');
     });
   });
   return conv;
@@ -468,7 +497,7 @@ function lrUnreadIds(tab){
     var ids = {};
     Object.keys(LR.chat || {}).forEach(function(t){
       (LR.chat[t] || []).forEach(function(m){
-        if((m.role === 'ai' && !m.busy) || m.role === 'sys' || m.st === 'failed') ids[m.uid] = t;
+        if((m.role === 'ai' && !m.busy) || m.role === 'sys' || m.role === 'ask' || m.st === 'failed') ids[m.uid] = t;
       });
     });
     return ids;
@@ -563,6 +592,8 @@ function lrRenderChat(){
          + '" onclick="lrPick(' + lrJs(t.id) + ')" title="' + lrAttr(t.offline ? t.label + ' is offline' : 'talk to ' + t.label) + '">'
          + lrEsc(t.label) + (n && t.id !== LR.tgt ? '<span class="lr-dot"></span>' : '') + '</button>';
   });
+  if(LR.tgt === 'local')   /* VIRGIL's voice: mute for an hour (no-op while voice is off) */
+    row += '<button class="lr-chip lr-mute" onclick="lrMute()" title="mute VIRGIL\'s voice for 1 hour (/unmute undoes it)">MUTE 1H</button>';
   lrRow(row);
   var inp = document.getElementById('up-in');
   if(inp) inp.placeholder = 'message ' + lrTargetLabel(LR.tgt) + ', Enter to send';
@@ -576,6 +607,7 @@ function lrRenderChat(){
   for(var i = start; i < list.length; i++){
     var m = list[i];
     if(m.role === 'sys'){ h += '<div class="lr-sys" title="' + lrAttr(lrWhen(m.ts)) + '">&#9888; ' + lrEsc(m.text) + '</div>'; continue; }
+    if(m.role === 'ask'){ h += lrAskCard(m); continue; }
     if(m.role === 'me'){
       var st = m.st === 'sending' ? 'sending...' : m.st === 'sent' ? '&#10003; delivered' : '&#10005; not delivered';
       h += '<div class="lr-msg me" title="' + lrAttr(lrWhen(m.ts) + (m.detail ? '\n' + m.detail : '')) + '">'
@@ -615,6 +647,68 @@ function lrVgLine(s){
              + (unv ? '<span class="lr-unv">' + lrEsc(s.slice(m[0].length)) + '</span>' : lrEsc(s.slice(m[0].length)));
   if(unv) return '<span class="lr-unv">' + lrEsc(s) + '</span>';
   return '<span class="lr-op" title="VIRGIL opinion, no source">' + lrEsc(s.replace(/^\(opinion\) /, '')) + '</span>';
+}
+
+/* ---------- butler proposals (virgil_butler.py) ----------
+   VIRGIL proposes, the owner approves, the board acts. APPROVE asks VIRGIL
+   first ("/butler <id> approve": open + not expired, checked in Python);
+   only his "go" line for a card clicked in THIS window runs one of the
+   three lock-gated board calls below. Nothing else is reachable from here. */
+var LR_ASK_TTL = 1800;
+function lrAskCard(m){
+  var live = m.state === 'open' && (m.ts == null || lrNow() - m.ts < LR_ASK_TTL);
+  var head = m.state === 'open' ? (live ? 'VIRGIL proposes' : 'proposal expired')
+           : m.state === 'approved' ? 'approved, running...' : 'proposal';
+  var h = '<div class="lr-msg ai"><div class="lr-who">VIRGIL · BUTLER</div>'
+        + '<div class="lr-ask' + (live ? ' live' : '') + '" title="' + lrAttr(lrWhen(m.ts)) + '">'
+        + '<div class="lr-askh">' + lrEsc(head) + '</div>'
+        + '<div class="lr-aska">' + lrEsc(m.label) + '</div>'
+        + '<div class="lr-aske"><span class="lr-src alarm">alarm</span>' + lrEsc(m.evidence) + '</div>'
+        + (m.why ? '<div class="lr-askw"><span class="lr-op">' + lrEsc(m.why) + '</span></div>' : '');
+  if(live) h += '<div class="lr-askb"><button class="lr-ok" onclick="lrAsk(' + lrJs(m.aid) + ',\'approve\')">APPROVE</button>'
+             + '<button onclick="lrAsk(' + lrJs(m.aid) + ',\'nah\')">NAH</button></div>';
+  if(m.result) h += '<div class="lr-askr">' + lrEsc(m.result) + '</div>';
+  return h + '</div></div>';
+}
+async function lrMute(){
+  var a = lrApi(); if(!a || !a.uplink_send) return;
+  try{
+    var r = JSON.parse(await a.uplink_send('local', '/mute'));
+    upNote(r && r.ok ? 'voice muted for 1 hour' : ((r && (r.error || r.msg)) || 'refused'), !(r && r.ok));
+  }catch(e){ upNote('mute failed', true); }
+  setTimeout(pollRail, 500);
+}
+async function lrAsk(aid, verb){
+  var a = lrApi(); if(!a || !a.uplink_send) return;
+  if(verb === 'approve') LR.askClicked[aid] = Date.now();
+  try{
+    var r = JSON.parse(await a.uplink_send('local', '/butler ' + aid + ' ' + verb));
+    if(!(r && r.ok)){ delete LR.askClicked[aid]; upNote((r && (r.error || r.msg)) || 'refused', true); }
+  }catch(e){ delete LR.askClicked[aid]; }
+  setTimeout(pollRail, 300); setTimeout(pollRail, 2500);
+}
+function lrAskGo(aid, call){
+  var t = LR.askClicked[aid];
+  if(!t || LR.askRan[aid] || Date.now() - t > 300000) return;   /* only a fresh click of ours */
+  LR.askRan[aid] = 1;
+  setTimeout(function(){ lrAskRun(aid, call); }, 0);
+}
+async function lrAskRun(aid, call){
+  var a = lrApi(); if(!a) return;
+  var p = String(call).split(':'), r = null, ok = false, msg = '';
+  try{
+    if(p[0] === 'lane_cmd' && p[1] === 'torrentpi' && p[2] === 'stop_qbit')
+      r = JSON.parse(await a.lane_cmd('torrentpi', JSON.stringify({op:'stop_qbit'})));
+    else if(p[0] === 'host_power' && p[1] === 'torrentpi' && p[2] === 'restart')
+      r = JSON.parse(await a.host_power('torrentpi', 'restart'));
+    else if(p[0] === 'lane_action' && (p[1] === 'torrentpi' || p[1] === 'nas') && p[2] === 'start')
+      r = JSON.parse(await a.lane_action(p[1], 'start'));
+    else r = {ok:false, msg:'not on the butler menu'};
+    ok = !!(r && r.ok);
+    msg = (r && (r.msg || r.err || (r.sent ? 'sent' : ''))) || '';
+  }catch(e){ msg = 'board call failed'; }
+  try{ await a.uplink_send('local', '/butler ' + aid + ' done ' + (ok ? 'ok' : 'fail') + ' ' + String(msg).slice(0, 120)); }catch(e){}
+  setTimeout(pollRail, 500);
 }
 
 function lrAlertCard(a, hist){
