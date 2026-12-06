@@ -77,6 +77,20 @@ def census():
     return (len(apps) + 1) // 2, competitor
 
 
+CLOSED = _cfg.STATE_DIR / "closed_by_user.json"
+
+
+def closed_by_user():
+    """run_prototype.py writes this when the window is closed normally. It is
+    consumed here, so the next start (launcher, task, installer) is watched
+    again. A crash or a kill leaves no marker: those are respawned."""
+    try:
+        CLOSED.unlink()
+        return True
+    except OSError:
+        return False
+
+
 def main():
     log("watchdog-v2 started (ancestry-aware, watching run_prototype)")
     boot_at = time.time()
@@ -90,6 +104,9 @@ def main():
                 log(f"genuine competitor alive (pid {competitor}), yielding")
                 return
             if apps == 0 and not in_grace:
+                if closed_by_user():
+                    log("board closed by the owner (window X) - watchdog standing down")
+                    return
                 if last_zero:
                     log("board confirmed dead (double-check) - respawning")
                     errf = open(_cfg.LOG_DIR / "app-stderr.log",
