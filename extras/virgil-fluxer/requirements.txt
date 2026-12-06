@@ -1,0 +1,3 @@
+# VIRGIL on Fluxer. Kept apart from the board's hash-locked requirements.txt:
+# the board never imports this, and this never imports the board.
+fluxer.py==0.4.2
