@@ -100,8 +100,12 @@ RAIL_BRIEF = "VIRGIL BRIEF"
 ALARM_TASK = "ARGUS ROUND"    # rulebook alarms, written by the composer
 
 NUM_CTX = 8192
-KEEP_ALIVE = "5m"              # unload after 5 idle minutes
+KEEP_ALIVE = "5m"              # chat: unload after 5 idle minutes
+KEEP_BG_WARM = "30s"           # background call on an already-warm model
+KEEP_BG_COLD = "0"             # background call that had to load it: unload at once
 GAME_GPU_UTIL = 40             # cold model + GPU this busy = a game; stand down
+VRAM_AMBER = 85                # GPU VRAM use %: amber from here (never GREEN)
+VRAM_RED = 95                  #                 red from here
 MAX_ROUNDS = 6                 # tool-call rounds per question
 TEMP_FACT = 0.2                # facts, takes, rounds, brief
 TEMP_CHAT = 0.7                # banter (chat that asks for no facts)
@@ -692,7 +696,7 @@ def _maybe_compact():
                 _log(f"chat compaction postponed ({why})")
                 return
             with _GEN:
-                line = _run(why, compact)
+                line = _run(why, compact, bg=True)
             if "learned" in line:
                 rail(RAIL_CHAT, "STEP", "memory: " + line)
         except Exception as e:
@@ -857,8 +861,9 @@ def t_katana_pulse():
             pass
     g = _gpu()
     if g:
-        out.append(f"GPU {g['util']}% util, {g['used']}/{g['total']} MiB, "
-                   f"{g['temp']}C")
+        v = vram_grade(g)
+        out.append(f"GPU {g['util']}% util, {g['temp']}C, "
+                   + (v["line"] if v else f"{g['used']}/{g['total']} MiB"))
     return "\n".join(out)
 
 
@@ -1056,6 +1061,66 @@ def _gpu():
     return vm.nvidia()
 
 
+def _until(expires):
+    """Ollama's expires_at (ISO, nanoseconds) -> 'in 4 min' / 'in 30 s'."""
+    try:
+        t = re.sub(r"(\.\d{6})\d+", r"\1", str(expires))
+        left = datetime.datetime.fromisoformat(t).timestamp() - time.time()
+    except Exception:
+        return "when it's idle"
+    if left > 10 * 365 * 86400 or left < -60:
+        return "only when Ollama is told to drop it"
+    left = max(0, left)
+    return f"in {left / 60:.0f} min" if left >= 90 else f"in {left:.0f} s"
+
+
+def vram_grade(g=None, ps=None):
+    """GPU VRAM graded the same way everywhere (rounds, brief, /status, the
+    fact path): green < VRAM_AMBER% <= amber < VRAM_RED% <= red, with an
+    honest attribution from Ollama's /api/ps (which never loads a model).
+    Returns None without an NVIDIA GPU, else a dict with 'grade' and 'line'."""
+    g = _gpu() if g is None else g
+    if not g or not g.get("total"):
+        return None
+    used, total = int(g["used"]), int(g["total"])
+    pct = 100.0 * used / total
+    grade = "red" if pct >= VRAM_RED else "amber" if pct >= VRAM_AMBER else "green"
+    if ps is None:
+        try:
+            ps = _api("/api/ps", timeout=5)
+        except Exception:
+            ps = {}
+    me = _model()
+    mine, until = 0, None
+    for m in (ps or {}).get("models") or []:
+        if me in (m.get("name"), m.get("model")):
+            mine += int((m.get("size_vram") or 0) / 2**20)
+            until = m.get("expires_at")
+    gb = lambda mib: f"{mib / 1024:.1f}"
+    head = f"GPU VRAM {gb(used)}/{gb(total)} GB ({pct:.0f}%, {grade.upper()})"
+    if grade == "green":
+        why = ("with " + me + f" loaded ({gb(mine)} GB)") if mine else "fine"
+        line = f"{head}: {why}"
+    elif mine and mine >= used / 2:
+        line = (f"{head}: I'm the one hogging it, sir: {me} holds {gb(mine)} "
+                f"of {gb(total)} GB, it unloads {_until(until)}")
+    else:
+        line = (f"{head}: other apps hold {gb(max(0, used - mine))} GB"
+                + (f", my {me} {gb(mine)} GB (unloads {_until(until)})" if mine
+                   else ", I have nothing loaded"))
+    return {"grade": grade, "pct": pct, "used": used, "total": total,
+            "mine": mine, "line": line}
+
+
+def _vram_line():
+    try:
+        v = vram_grade()
+    except Exception as e:
+        _log(f"vram grade failed: {e!r}")
+        return None
+    return v
+
+
 def _model_info(model):
     """(present, size_bytes) from /api/tags."""
     for m in _api("/api/tags", timeout=5).get("models", []):
@@ -1143,19 +1208,43 @@ def _preflight(background=False):
     return True, "cold"
 
 
-def _run(why, fn, *a):
+def _keep_for(why, bg):
+    """keep_alive for one call chain. The owner's questions keep the model
+    warm for 5 min; background work (takes, rounds, brief, compaction,
+    self-check) never holds 12 GB of VRAM for him: 30 s if it was warm
+    anyway, unloaded at once if it had to load it."""
+    if not bg:
+        return KEEP_ALIVE
+    return KEEP_BG_WARM if why == "warm" else KEEP_BG_COLD
+
+
+def _unload(model):
+    """Ask Ollama to drop the model now (keep_alive 0, no prompt)."""
+    try:
+        _api("/api/generate", {"model": model, "keep_alive": KEEP_BG_COLD}, timeout=10)
+    except Exception as e:
+        _log(f"unload failed: {e!r}")
+
+
+def _run(why, fn, *a, bg=False):
     """Run fn(*a) (a model call chain) with the placement preflight chose.
-    Caller holds _GEN. A cold GPU load teaches us the model's real VRAM."""
+    Caller holds _GEN. A cold GPU load teaches us the model's real VRAM.
+    bg=True: background work, short keep_alive (see _keep_for)."""
     model = _model()
+    _SCHED["keep"] = _keep_for(why, bg)
     pl = _placement()
     if why == "cpu":
         _SCHED["placement"] = {"model": model, "num_gpu": 0}
     elif why == "cold" or pl.get("model") != model:
         _SCHED["placement"] = {"model": model, "num_gpu": None}
-    out = fn(*a)
-    if why == "cold":
-        _learn_need(model)
-    return out
+    try:
+        if why == "cold" and _SCHED["keep"] != KEEP_BG_COLD:
+            out = fn(*a)
+            _learn_need(model)
+            return out
+        return fn(*a)
+    finally:
+        _SCHED["keep"] = KEEP_ALIVE
 
 
 def _chat(body, retries=2):
@@ -1192,14 +1281,26 @@ def ask(question, system=None, max_rounds=MAX_ROUNDS, tools=True,
     msgs = ([{"role": "system", "content": system or _system()}]
             + list(history or [])
             + [{"role": "user", "content": question}])
-    used = []
     opts = {"num_ctx": NUM_CTX, "temperature": temperature}
     pl = _placement()
     if pl.get("model") == model and pl.get("num_gpu") is not None:
         opts["num_gpu"] = pl["num_gpu"]     # keep a CPU load where it is
+    keep = _SCHED.get("keep") or KEEP_ALIVE
+    # a cold background tool loop would reload the model every round on
+    # keep_alive 0: hold it 30 s between rounds, unload once at the end
+    step = KEEP_BG_WARM if (keep == KEEP_BG_COLD and tools and max_rounds > 1) else keep
+    try:
+        return _ask_loop(model, caps, msgs, opts, tools, max_rounds, step, evidence)
+    finally:
+        if step != keep:
+            _unload(model)
+
+
+def _ask_loop(model, caps, msgs, opts, tools, max_rounds, keep, evidence):
+    used = []
     for _ in range(max_rounds):
         body = {"model": model, "messages": msgs,
-                "stream": False, "keep_alive": KEEP_ALIVE, "options": opts}
+                "stream": False, "keep_alive": keep, "options": opts}
         if "thinking" in caps:   # gpt-oss takes a level; others on/off
             body["think"] = "low" if model.startswith("gpt-oss") else False
         if tools:
@@ -1307,7 +1408,7 @@ def newchat():
             def job():
                 try:
                     with _GEN:
-                        line = _run(why, compact, True)
+                        line = _run(why, compact, True, bg=True)
                     rail(RAIL_CHAT, "STEP", "memory: " + line)
                 except Exception as e:
                     _log(f"newchat compaction failed: {e!r}")
@@ -1556,6 +1657,7 @@ def command(text):
                      if h and time.time() < h.get("until", 0) else ""),
                   _selfcheck_line(),
                   f"right now: {why}" if not ok else f"ready ({why})",
+                  *([v["line"]] if (v := _vram_line()) else []),
                   f"answered {_STATS['asked']}, takes {_STATS['takes']}, "
                   f"rounds {_STATS['rounds']}, briefs {_STATS['briefs']}"],
                  head="status", done="that's me")
@@ -1696,7 +1798,8 @@ _FACT_RES = (
         r"funds?|invest\w*|pnl|p\s?/\s?l)\b", re.I)),
     ("drives", re.compile(
         r"\b(drives?|disks?|hdds?|ssds?|smart|crc|temps?|temperatures?|hot|"
-        r"heat|raid|snapraid|parity|sd[a-z]|nvme\w*|storage|space)\b", re.I)),
+        r"heat|raid|snapraid|parity|sd[a-z]|nvme\w*|storage|space|gpu|vram|"
+        r"graphics)\b", re.I)),
     ("services", re.compile(
         r"\b(vpn|gluetun|qbit\w*|services?|containers?|docker|smb|samba|"
         r"shares?|online|offline|reachable|unreachable)\b|"
@@ -1846,6 +1949,9 @@ def _facts_drives():
                        f"{d.get('free_gb')} GB free")
     if k.get("gpu_temp") not in (None, ""):
         out.append(f"[board] this PC GPU {k['gpu_temp']}C")
+    v = _vram_line()
+    if v:
+        out.append("[board] this PC " + v["line"])
     pi = _lane(s, "torrentpi")
     if pi.get("pi_temp_c") not in (None, ""):
         out.append(f"[board] TorrentPi CPU {pi['pi_temp_c']}C")
@@ -2226,7 +2332,7 @@ def _take_loop():
                     continue
                 stamps.append(now)
                 with _GEN:
-                    line, do = _run(why, take, sev, alarm)
+                    line, do = _run(why, take, sev, alarm, bg=True)
                 rail(RAIL_ALERT, sev, f"re: {alarm[:40]}, {line}")
                 _speak_take(sev, alarm, line)
                 _gripe(sev, alarm, do)
@@ -2247,15 +2353,25 @@ def round_report():
     # report its own earlier complaint back as news (it did, for hours).
     alerts = "\n".join(l for l in _rail_tail(40).splitlines()
                        if "|VIRGIL" not in l[:20]) or "(no alerts)"
+    v = _vram_line()
     q = ("Patrol report. Current board status (JSON):\n"
          + t_board_status()[:4000] + "\n\nRecent rail alerts:\n"
-         + alerts[-2500:] + "\n\nUse ONLY these readings, call no tools. "
+         + alerts[-2500:]
+         + ("\n\nThis PC: " + v["line"] if v else "")
+         + "\n\nUse ONLY these readings, call no tools. "
          "Give ONE line, max 220 characters, on the state of the house, in "
          "a calm butler's voice. "
          "Start the line with GREEN if nothing needs attention, otherwise "
          "with WATCH and name the problem. No preamble.")
     ans, _ = ask(q, max_rounds=1, tools=False)
     line = (_lines(ans, 1) or ["(no report)"])[0][:240]
+    if v and v["grade"] != "green":
+        # VRAM amber/red is never a GREEN round, whatever the model wrote
+        if line.upper().startswith("GREEN"):
+            line = "WATCH " + v["line"]
+        elif "VRAM" not in line.upper():
+            line = (line + "; " + v["line"])[:300]
+        return ("ERROR" if v["grade"] == "red" else "WARN"), line
     ev = "DONE" if line.upper().startswith("GREEN") else "WARN"
     return ev, line
 
@@ -2280,6 +2396,8 @@ def brief_facts():
     facts["alarms_recent"] = alarms[-12:] or "none in the rail log"
     errs = t_read_console(12, "ERROR")
     facts["console_errors"] = errs if "no matching" not in errs else "none"
+    v = _vram_line()
+    facts["gpu_vram"] = v["line"] if v else "MISSING (no NVIDIA GPU reading)"
     return json.dumps(facts, default=str, ensure_ascii=False)[:7000]
 
 
@@ -2393,7 +2511,7 @@ def _report_loop():
                 ok, why = _preflight(background=True)
                 if ok:
                     with _GEN:
-                        lines = _run(why, morning_brief)
+                        lines = _run(why, morning_brief, bg=True)
                     rail(RAIL_BRIEF, "TASK",
                          f"morning brief {now.strftime('%a %d %b')}")
                     for l in lines:
@@ -2410,7 +2528,7 @@ def _report_loop():
                 ok, why = _preflight(background=True)
                 if ok:
                     with _GEN:
-                        ev, line = _run(why, round_report)
+                        ev, line = _run(why, round_report, bg=True)
                     rail(RAIL_ROUND, ev, line)
                     _STATS["rounds"] += 1
                     _log(f"round report posted ({ev})")

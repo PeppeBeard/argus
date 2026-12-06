@@ -144,7 +144,7 @@ def check_banter(r):
              "only this data.\n[Alarms currently on the rail: "
              + ("; ".join(real[-5:]) if real else "none") + "]")
         ans, _ = ai._run(why, ai.ask, q, ai._system(chat=True), 1, False, None,
-                         ai.TEMP_FACT)
+                         ai.TEMP_FACT, bg=True)          # warm only: keep_alive 30s
         _, flagged, dropped = ai._fact_check(ans or "", q, real)
         r.info(f"banter check: model answered, checker flagged {flagged}, "
                f"dropped {dropped}")
