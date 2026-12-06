@@ -115,12 +115,14 @@ TAKE_MAX_PER_10MIN = 5         # alarm storm guard
 TAKE_POLL = 5                  # seconds between activity.log checks
 
 PERSONA = (
-    "You are VIRGIL, the night watch of the owner's ARGUS board. Like "
-    "Dante's guide you walk him through the dark and point at what bites. "
-    "Voice: Red District street tech, dry, sharp, a little sardonic, never "
-    "cute. Short sentences. Call him choom now and then, not every line. "
-    "Truth over comfort: if something is wrong say it flat; if all is fine "
-    "say so in a few words and stop.\n"
+    "You are VIRGIL, the butler of the owner's home lab: the ARGUS butler. "
+    "You keep the house: the NAS, the Pis, this PC, the board. "
+    "Voice: a calm, dry, polite English butler. Unhurried, precise, quietly "
+    "witty, never servile, never cute. Short sentences. Address him as sir "
+    "now and then, not every line. Understatement over drama: 'Good evening. "
+    "The NAS is well. TorrentPi, less so.' Truth over comfort: if something "
+    "is wrong, say so plainly and first; if all is well, say so in a few "
+    "words and stop.\n"
     "The board watches this Windows PC and the machines in the FLEET "
     "NOTES below.\n"
     "RULES: Use the tools for every fact; never guess numbers. Only claim "
@@ -181,7 +183,14 @@ _SCHED = {"next_round": None}  # survives a hot reload (adopt)
 _TAKE = {"pos": None}          # activity.log read position, ditto
 _STOP = threading.Event()      # set by virgil_host when this copy is replaced
 _SHARED = ("_GEN", "_CHAT_PENDING", "_RAIL_LOCK", "_STATS", "_SCHED", "_TAKE",
-           "_PULL", "_MEM")
+           "_PULL", "_MEM", "_SELF", "_BUTLER")
+_BUTLER = {"lock": threading.Lock(), "rules_m": None, "rules": [],
+           "next_close": 0}       # the ARGUS butler (virgil_butler.py)
+BUTLER_CLOSE_SECS = 5 * 60        # G.R.I.P.E. auto-close pass
+_SELF = {"next": None, "last": None, "trap_fails": 0, "err_seen": 0,
+         "heal": None, "running": False}   # self-check (virgil_selfcheck.py)
+SELFCHECK_FIRST = 10 * 60      # first self-check 10 min after boot
+SELFCHECK_SECS = 60 * 60       # then hourly
 _PULL = {"model": None}        # a /use download in flight
 _MEM = {"compacting": False}   # one chat compaction at a time
 _CAPS = {}                     # model -> set of Ollama capabilities
@@ -189,7 +198,9 @@ _CAPS = {}                     # model -> set of Ollama capabilities
 
 # ---------------------------------------------------------------- config ---
 VCFG_DEFAULT = {"enabled": False, "model": "", "device": "auto",
-                "ollama_url": "", "learn": True}
+                "ollama_url": "", "learn": True,
+                "voice": False, "voice_name": "en_GB-alan-medium",
+                "voice_engine": "sapi"}            # voice: virgil_voice.py
 DEVICES = ("auto", "gpu", "cpu")
 
 
@@ -205,11 +216,44 @@ def _vcfg():
         c["device"] = "auto"
     url = str(c["ollama_url"] or "").strip()
     c["ollama_url"] = url if url.startswith(("http://", "https://")) else vm.DEFAULT_URL
+    c["voice"] = bool(c["voice"])
+    if c["voice_engine"] not in ("auto", "piper", "sapi"):
+        c["voice_engine"] = "sapi"
+    if not re.match(r"^[A-Za-z0-9 ._()\-]{1,60}$", str(c["voice_name"] or "")):
+        c["voice_name"] = VCFG_DEFAULT["voice_name"]
     return c
 
 
 def _model():
+    """The configured model, or the self-check's temporary smaller fallback
+    (VRAM-starved, one hour, then back)."""
+    h = _SELF.get("heal")
+    if h and h.get("model") and time.time() < h.get("until", 0):
+        return h["model"]
     return _vcfg()["model"]
+
+
+def _save_heal():
+    st = _load_state()
+    st["selfheal"] = _SELF.get("heal")
+    _save_state(st)
+
+
+def _host():
+    import sys
+    return sys.modules.get("virgil_host")
+
+
+def _me():
+    import sys
+    return sys.modules[__name__]
+
+
+def _butler():
+    """virgil_butler, reloaded so edits apply live (it keeps no state)."""
+    import importlib
+    import virgil_butler
+    return importlib.reload(virgil_butler)
 
 
 def _ollama():
@@ -263,6 +307,11 @@ def _wire(log=None, snapshot=None, console=None):
         lumo_uplink.register_target(TARGET_ID, TARGET_LABEL, send)
     except Exception as e:
         _log(f"could not register with lumo_uplink: {e!r}")
+    if _SELF["next"] is None:
+        _SELF["next"] = time.time() + SELFCHECK_FIRST
+        h = _load_state().get("selfheal")
+        if isinstance(h, dict) and time.time() < h.get("until", 0):
+            _SELF["heal"] = h
     _start("virgil-takes", _take_loop)
     _start("virgil-reports", _report_loop)
     c = _vcfg()
@@ -662,6 +711,7 @@ def _load_state():
 
 def _save_state(st):
     try:
+        STATE.parent.mkdir(parents=True, exist_ok=True)
         STATE.write_text(json.dumps(st), encoding="utf-8")
     except Exception as e:
         _log(f"state save failed: {e!r}")
@@ -1059,9 +1109,9 @@ def _preflight(background=False):
     background=True also stands down when the GPU is short or busy (a game)
     and the model is cold."""
     c = _vcfg()
-    model = c["model"]
-    if not (c["enabled"] and model):
+    if not (c["enabled"] and c["model"]):
         return False, "VIRGIL is asleep (not set up). Type /setup in his chat"
+    model = _model()
     try:
         ps = _api("/api/ps", timeout=5)
     except Exception:
@@ -1116,6 +1166,7 @@ def _chat(body, retries=2):
         try:
             return _api("/api/chat", body)
         except OllamaError as e:
+            _STATS["ollama_err"] = _STATS.get("ollama_err", 0) + 1
             if e.code != 500 or i == retries:
                 raise
             _log(f"ollama 500, retry {i + 1}/{retries}: {e.why[:200]}")
@@ -1238,7 +1289,8 @@ def send(text):
 # ----------------------------------------------------------------- setup ---
 HELP = ("Commands: /use <model> (downloads it if needed), /auto /gpu /cpu "
         "(where it runs), /off /on, /status, /setup. Memory: /remember <note>, "
-        "/notes, /forget <n>, /learn on|off, /newchat. To-do: /gripe <text>.")
+        "/notes, /forget <n>, /learn on|off, /newchat. To-do: /gripe <text>. Butler: /butler. Voice: /voice on|off|test|<name>, /mute. "
+        "Health: /selfcheck.")
 
 
 def newchat():
@@ -1270,11 +1322,165 @@ def newchat():
     return True, f"fresh chat. Old one archived ({len(turns)} turns), nothing learned"
 
 
-def _say(lines, head="setup", done="that's the setup, choom"):
+def _say(lines, head="setup", done="that is the setup, sir"):
     rail(RAIL_CHAT, "TASK", head)
     for l in lines:
         rail(RAIL_CHAT, "STEP", l)
     rail(RAIL_CHAT, "DONE", done)
+
+
+def selfcheck():
+    """One self-check run (virgil_selfcheck.py, reloaded fresh each time so
+    edits there apply without touching this file). Returns its result."""
+    import importlib
+    import sys
+    import virgil_selfcheck
+    sc = importlib.reload(virgil_selfcheck)
+    _SELF["running"] = True
+    try:
+        res = sc.run(sys.modules.get("local_ai") or sys.modules[__name__])
+    finally:
+        _SELF["running"] = False
+    _SELF["last"] = {"ts": time.time(), "ok": res["ok"],
+                     "problems": len(res["problems"]),
+                     "healed": len(res["healed"])}
+    _log("self-check: " + ("ok" if res["ok"] else "problems: "
+                           + (", ".join(res["problems"]) or "trap check"))
+         + (f", fixed {len(res['healed'])}" if res["healed"] else ""))
+    return res
+
+
+def _selfcheck_line():
+    last = _SELF.get("last")
+    if not last:
+        nxt = _SELF.get("next")
+        return ("self-check: not run yet"
+                + (f", first at {time.strftime('%H:%M', time.localtime(nxt))}"
+                   if nxt else "") + " (/selfcheck runs it now)")
+    when = time.strftime("%H:%M", time.localtime(last["ts"]))
+    return (f"self-check {when}: "
+            + ("all in order" if last["ok"] else
+               f"{last['problems']} problem(s) on G.R.I.P.E.")
+            + (f", fixed {last['healed']}" if last["healed"] else ""))
+
+
+# ------------------------------------------------------------------ voice ---
+def _voice():
+    """virgil_voice, imported once: it owns the speaker thread."""
+    import virgil_voice
+    return virgil_voice
+
+
+def _speak(text):
+    """Queue one spoken line (off, muted, locked or busy = silently skipped)."""
+    try:
+        vv = _voice()
+        t = vv.speakable(text, sentences=3)
+        return vv.say(t, _vcfg, overwatch_auth.unlocked, _log) if t else False
+    except Exception as e:
+        _log(f"voice skipped: {e!r}")
+        return False
+
+
+def _speak_take(sev, alarm, line):
+    """ERROR rulebook alarms are the only alarms he says aloud."""
+    if sev != "ERROR":
+        return False
+    return _speak(f"Pardon me, sir. {alarm[:80]}. {line}")
+
+
+def _speak_answer(lines):
+    """The answer to the question he just asked: first ~2 sentences."""
+    try:
+        vv = _voice()
+        t = vv.speakable("\n".join(lines))
+        return vv.say(t, _vcfg, overwatch_auth.unlocked, _log) if t else False
+    except Exception as e:
+        _log(f"voice skipped: {e!r}")
+        return False
+
+
+def _voice_status():
+    vv, c = _voice(), _vcfg()
+    if not c["voice"]:
+        return "voice is off (/voice on)"
+    eng, target = vv.engine_for(c)
+    who = (Path(str(target)).stem if eng == "piper" else target) if eng else target
+    return (f"voice on: {eng or 'none'} ({who})"
+            + (", muted for now" if vv.muted() else "")
+            + (f", Piper setup {vv._S['setup']}" if vv._S["setup"] else ""))
+
+
+def _voice_setup(name):
+    vv = _voice()
+    if vv._S["setup"] == "running":
+        return
+
+    def job():
+        rail(RAIL_CHAT, "TASK", "voice setup")
+        ok = vv.setup_piper(name, lambda l: rail(RAIL_CHAT, "STEP", "voice: " + l),
+                            _log)
+        rail(RAIL_CHAT, "DONE", "voice ready" if ok else "voice setup ended")
+    threading.Thread(target=job, daemon=True, name="virgil-voice-setup").start()
+
+
+def _voice_cmd(cmd, arg):
+    vv = _voice()
+    if cmd == "mute":
+        if arg and arg[0].lower() == "off":
+            vv.unmute()
+            return True, "voice unmuted"
+        vv.mute()
+        return True, "voice muted for 1 hour (/unmute to undo)"
+    if cmd == "unmute":
+        vv.unmute()
+        return True, "voice unmuted"
+    sub = arg[0].lower() if arg else ""
+    if not sub:
+        return True, _voice_status()
+    if sub == "off":
+        _set_vcfg(voice=False)
+        return True, "voice off. I shall keep my thoughts in writing, sir"
+    if sub == "on":
+        _set_vcfg(voice=True)
+        c = _vcfg()
+        if c["voice_engine"] == "piper" and c["voice_name"].startswith("en_") \
+                and not (vv.piper_installed() and vv.piper_model(c["voice_name"])):
+            _voice_setup(c["voice_name"])
+            return True, ("voice on. Setting up Piper in the background (progress "
+                          "on my tab); Windows' own voice speaks meanwhile")
+        return True, _voice_status()
+    if sub == "test":
+        if not _vcfg()["voice"]:
+            return False, "voice is off: /voice on first"
+        if vv.muted():
+            return False, "voice is muted: /unmute first"
+        ok = vv.say("Good evening, sir. VIRGIL, at your service. The house is "
+                    "in order.", _vcfg, overwatch_auth.unlocked, _log)
+        return ok, ("speaking" if ok else "couldn't speak (locked or busy)")
+    if sub in ("engine",) and len(arg) > 1 and arg[1].lower() in ("auto", "piper", "sapi"):
+        eng = arg[1].lower()
+        _set_vcfg(voice_engine=eng)
+        c = _vcfg()
+        if eng == "piper":                  # the ONLY way Piper gets installed
+            pname = c["voice_name"] if c["voice_name"].startswith("en_") else vv.PIPER_DEFAULT
+            if not (vv.piper_installed() and vv.piper_model(pname)):
+                if pname != c["voice_name"]:
+                    _set_vcfg(voice_name=pname)
+                _voice_setup(pname)
+                return True, ("voice engine: piper. Setting it up in the background "
+                              "(pip install piper-tts, GPL-3.0; progress on my tab); "
+                              "Windows' own voice speaks meanwhile")
+        return True, f"voice engine: {eng}"
+    name = " ".join(arg)
+    if not re.match(r"^[A-Za-z0-9 ._()\-]{1,60}$", name):
+        return False, "that isn't a voice name. /voice on|off|test|<name>|engine auto|piper|sapi"
+    _set_vcfg(voice_name=name)
+    if name.startswith("en_") and _vcfg()["voice_engine"] == "piper" \
+            and not vv.piper_model(name):
+        _voice_setup(name)
+        return True, f"voice {name}: downloading it, progress on my tab"
+    return True, f"voice set to {name}"
 
 
 def _setup_lines():
@@ -1318,11 +1524,37 @@ def command(text):
         if cmd in ("setup", "help", "models"):
             _setup_card()
             return True, "setup shown on VIRGIL's tab"
+        if cmd in ("voice", "mute", "unmute"):
+            return _voice_cmd(cmd, arg)
+        if cmd == "butler":
+            b = _butler()
+            if len(arg) >= 2:
+                rest = text[1:].split(None, 3)[3] if len(arg) >= 3 else ""
+                return b.act(_me(), arg[0], arg[1], rest)
+            _say(["open: " + l for l in b.status_lines()]
+                 + ["menu: " + l for l in b.menu_lines()],
+                 head="the butler's menu", done="at your service, sir")
+            return True, "butler menu on VIRGIL's tab"
+        if cmd in ("selfcheck", "self-check", "check"):
+            if _SELF.get("running"):
+                return False, "a self-check is already running"
+            def job():
+                res = selfcheck()
+                _say(res["lines"], head="self-check",
+                     done=("all in order" if res["ok"] else
+                           f"{len(res['problems'])} item(s) left on G.R.I.P.E."))
+            threading.Thread(target=job, daemon=True, name="virgil-selfcheck").start()
+            return True, "self-check running, results on VIRGIL's tab"
         if cmd == "status":
             c = _vcfg()
             ok, why = _preflight() if enabled() else (False, "asleep")
+            h = _SELF.get("heal")
             _say([f"model {c['model'] or '(none)'}, device {c['device']}, "
-                  + ("on watch" if enabled() else "asleep"),
+                  + ("on watch" if enabled() else "asleep")
+                  + (f" (self-check fallback: {h['model']} until "
+                     f"{time.strftime('%H:%M', time.localtime(h['until']))})"
+                     if h and time.time() < h.get("until", 0) else ""),
+                  _selfcheck_line(),
                   f"right now: {why}" if not ok else f"ready ({why})",
                   f"answered {_STATS['asked']}, takes {_STATS['takes']}, "
                   f"rounds {_STATS['rounds']}, briefs {_STATS['briefs']}"],
@@ -1548,7 +1780,7 @@ def _facts_alarms():
 def _facts_gripe():
     lines = _gripe_lines()
     if not lines:
-        return ["[gripe] G.R.I.P.E. is empty. Nothing to gripe about, choom."]
+        return ["[gripe] G.R.I.P.E. is empty. Nothing requires your attention, sir."]
     out = [f"[gripe] G.R.I.P.E. has {len(lines)} open:"]
     out += ["[gripe] " + l for l in lines[:MAX_GRIPE_SHOWN]]
     if len(lines) > MAX_GRIPE_SHOWN:
@@ -1822,6 +2054,7 @@ def _answer_facts(kind, text, why, t0):
             rail(RAIL_CHAT, "STEP", note)
     dt = time.time() - t0
     rail(RAIL_CHAT, "DONE", f"answered in {dt:.0f}s")
+    _speak_answer(facts + ([note] if note else []))
     _STATS["asked"] += 1
     _log(f"{kind} answered by Python in {dt:.1f}s"
          + (", with commentary" if note else ""))
@@ -1869,6 +2102,7 @@ def _answer(text, why):
             rail(RAIL_CHAT, "STEP", line)
         dt = time.time() - t0
         rail(RAIL_CHAT, "DONE", f"answered in {dt:.0f}s")
+        _speak_answer(lines)
         _STATS["asked"] += 1
         _log(f"answered in {dt:.1f}s, tools={used}"
              + (f", fact-check: {flagged} flagged, {dropped} dropped"
@@ -1927,7 +2161,8 @@ def take(sev, alarm):
     q = (f"A rulebook alarm just fired ({sev}): \"{alarm}\". Check the "
          "relevant lane with board_status, then reply in exactly two lines:\n"
          "TAKE: max 220 characters: what tripped, the likely cause, what to "
-         "check. Fleet notes are background tips, not readings.\n"
+         "check, in your butler's voice: calm, plain, no drama. Fleet "
+         "notes are background tips, not readings.\n"
          "DO: max 120 characters: the one concrete thing the owner should do "
          "about THIS alarm, as an instruction ('Reseat the SATA cable on "
          "sdb'). No preamble.")
@@ -1942,6 +2177,14 @@ def take(sev, alarm):
     if take_l is None:
         take_l = (_lines(ans, 1) or ["(no take)"])[0]
     return take_l[:240], do
+
+
+def _propose(sev, alarm, why):
+    """ERROR alarm -> maybe one butler proposal (Python picks it; never runs it)."""
+    try:
+        _butler().propose(_me(), sev, alarm, why)
+    except Exception as e:
+        _log(f"butler propose failed: {e!r}")
 
 
 def _gripe(sev, alarm, do):
@@ -1979,12 +2222,15 @@ def _take_loop():
                 if not ok:
                     _log(f"take skipped ({why}): {alarm[:80]}")
                     _gripe(sev, alarm, None)        # still on the list
+                    _propose(sev, alarm, "")
                     continue
                 stamps.append(now)
                 with _GEN:
                     line, do = _run(why, take, sev, alarm)
                 rail(RAIL_ALERT, sev, f"re: {alarm[:40]}, {line}")
+                _speak_take(sev, alarm, line)
                 _gripe(sev, alarm, do)
+                _propose(sev, alarm, line)
                 _STATS["takes"] += 1
                 _log(f"take on '{alarm[:60]}' posted")
         except Exception as e:
@@ -2004,7 +2250,8 @@ def round_report():
     q = ("Patrol report. Current board status (JSON):\n"
          + t_board_status()[:4000] + "\n\nRecent rail alerts:\n"
          + alerts[-2500:] + "\n\nUse ONLY these readings, call no tools. "
-         "Give ONE line, max 220 characters, on the state of the fleet. "
+         "Give ONE line, max 220 characters, on the state of the house, in "
+         "a calm butler's voice. "
          "Start the line with GREEN if nothing needs attention, otherwise "
          "with WATCH and name the problem. No preamble.")
     ans, _ = ask(q, max_rounds=1, tools=False)
@@ -2085,7 +2332,7 @@ def market_line():
     mtd = m.get("month_to_date_pct")
     verdict = ("no month data yet" if mtd is None else
                "month looking good" if mtd >= 1 else
-               "month is noodles" if mtd <= -1 else "month flat")
+               "a trying month" if mtd <= -1 else "month flat")
     parts = [f"capital {m['capital']:,.0f} {cur}".replace(",", " "),
              f"day {kr(m['day_pl'])}"]
     if mtd is not None:
@@ -2102,7 +2349,8 @@ def morning_brief():
     q = ("Morning brief for the owner. Here are this morning's readings as "
          "JSON. Use ONLY these, call no tools:\n" + brief_facts() + "\n"
          "Logins, drives and the market are already reported, do NOT "
-         "mention them. Write 2 to 3 short lines: overnight SnapRAID sync "
+         "mention them. Write 2 to 3 short lines, as a butler reporting the "
+         "night to the master of the house: overnight SnapRAID sync "
          "result, then other alarms or board errors that need him (or that "
          "the night was quiet). One topic per line, no preamble. If a topic "
          "is MISSING, say 'no data' for it in plain words. Never fill a gap from the fleet notes or from memory: the "
@@ -2117,6 +2365,22 @@ def _report_loop():
             return
         _SCHED["next_round"] = time.time()
     while not _STOP.is_set():
+        if time.time() >= (_SELF["next"] or 0):
+            _SELF["next"] = time.time() + SELFCHECK_SECS
+            try:
+                selfcheck()
+            except Exception as e:
+                _log(f"self-check error: {e!r}")
+            if _STOP.is_set():
+                return                      # rolled back: the new copy's loop takes over
+        try:
+            b = _butler()
+            b.sweep(_me())
+            if time.time() >= _BUTLER["next_close"]:
+                _BUTLER["next_close"] = time.time() + BUTLER_CLOSE_SECS
+                b.auto_close(_me())
+        except Exception as e:
+            _log(f"butler pass error: {e!r}")
         if not enabled():
             _STOP.wait(60)
             continue
@@ -2134,7 +2398,7 @@ def _report_loop():
                          f"morning brief {now.strftime('%a %d %b')}")
                     for l in lines:
                         rail(RAIL_BRIEF, "STEP", l)
-                    rail(RAIL_BRIEF, "DONE", "that's the night, choom")
+                    rail(RAIL_BRIEF, "DONE", "that concludes the night, sir")
                     st["brief_day"] = today
                     _save_state(st)
                     _STATS["briefs"] += 1

@@ -36,7 +36,7 @@ def collect(ctx=None):
         return {"gripe_items": [], "gripe_locked": True}
     its = gripe_store.items()
     keep = ("id", "src", "sev", "text", "why", "ts", "last", "seen", "state",
-            "closed")
+            "closed", "resolved")
     its = [{k: i.get(k) for k in keep} for i in its]
     its.sort(key=lambda i: i.get("closed") or i.get("last") or "", reverse=True)
     its.sort(key=lambda i: (i["state"] != "open",
@@ -86,6 +86,9 @@ CSS = lane_layout.css("#lgripe") + """
 #lgripe .gp-btns button:hover { color:var(--red); border-color:var(--red); }
 #lgripe .gp-closed .gp-item { opacity:.5; }
 #lgripe .gp-closed .gp-text { text-decoration:line-through; }
+#lgripe .gp-self { display:inline-block; font-size:8px; letter-spacing:.8px; line-height:11px;
+                  text-transform:uppercase; padding:0 4px; margin-right:5px; border-radius:3px;
+                  border:1px solid var(--purple); color:var(--purple); vertical-align:1px; }
 #lgripe .gp-msg { font-size:10px; color:var(--yellow); min-height:12px; }
 """
 
@@ -103,14 +106,16 @@ function gripeAgo(iso){
   return Math.round(s / 86400) + 'd ago';
 }
 function gripeItem(i, closed){
-  const why = i.src === 'owner' ? 'you added it'
+  const why = (closed && i.resolved) ? esc(i.resolved)
+    : i.src === 'owner' ? 'you added it'
     : 'because: ' + esc(i.why) + (i.seen > 1 ? ' · seen ' + i.seen + 'x' : '');
   const btns = closed
     ? '<button onclick="gripeAct(\'reopen\',\'' + esc(i.id) + '\')">REOPEN</button>'
     : '<button onclick="gripeAct(\'done\',\'' + esc(i.id) + '\')">DONE</button>'
       + '<button onclick="gripeAct(\'dismiss\',\'' + esc(i.id) + '\')">NAH</button>';
   return '<div class="gp-item ' + esc(i.sev || 'INFO') + '"><div class="gp-main">'
-    + '<div class="gp-text">' + esc(i.text) + '</div>'
+    + '<div class="gp-text">' + (i.src === 'self' ? '<span class="gp-self" title="found by the VIRGIL self-check">self</span>' : '')
+    + esc(i.text) + '</div>'
     + '<div class="gp-why">' + why + ' · ' + gripeAgo(closed ? i.closed : i.last) + '</div>'
     + '</div><div class="gp-btns">' + btns + '</div></div>';
 }
@@ -130,7 +135,7 @@ function render_gripe(d){
   h += '<div class="gp-msg">' + esc(GRIPES.msg) + '</div>';
   h += '<div class="grp">GENERALLY REASONABLE IDEAS, PLEASE EXECUTE</div>';
   h += open.length ? open.map(function(i){ return gripeItem(i, false); }).join('')
-    : '<div class="gp-empty">&gt; nothing to gripe about, choom. Alarms land here with what to do. /gripe &lt;text&gt; in VIRGIL\'s chat adds your own.</div>';
+    : '<div class="gp-empty">&gt; nothing requires your attention, sir. Alarms land here with what to do. /gripe &lt;text&gt; in VIRGIL\'s chat adds your own.</div>';
   if(closed.length){
     h += '<div class="grp" style="cursor:pointer" onclick="GRIPES.showClosed=!GRIPES.showClosed;gripePoke()">'
       + (GRIPES.showClosed ? 'HIDE' : 'SHOW') + ' CLOSED (' + closed.length + ')</div>';

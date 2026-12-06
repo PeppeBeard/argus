@@ -7,6 +7,8 @@ GROUNDED BY CONSTRUCTION. An item gets in only two ways:
     The alarm text rides along as the item's "why", so every gripe points at
     the reading that caused it.
   * add_owner(): the owner typed /gripe <text> in VIRGIL's chat.
+  * add_self(): VIRGIL's hourly self-check found a fault it may not fix
+    itself (virgil_selfcheck.py); the evidence is the "why".
 Notes, chat summaries and learned memory can never create a gripe.
 
 Private: %APPDATA%\\Argus\\gripe.json (never in the repo). Same alarm firing
@@ -122,6 +124,32 @@ def add_owner(text):
         return it
 
 
+def add_self(check, text, why):
+    """VIRGIL's self-check found something it can't fix itself. One open item
+    per check id: the same finding again bumps it (seen N, newest evidence)."""
+    text, why = _clean(text), _clean(why)
+    check = re.sub(r"[^a-z0-9_.-]", "", str(check or "").lower())[:40]
+    if not (text and check):
+        return None
+    key = "self:" + check
+    with _LOCK:
+        its = _load()
+        for i in its:
+            if i.get("key") == key and i.get("state") == "open":
+                i["seen"] = int(i.get("seen", 1)) + 1
+                i["last"] = _now()
+                i["why"] = why
+                i["text"] = text
+                _save(its)
+                return i
+        it = {"id": uuid.uuid4().hex[:8], "src": "self", "sev": "WARN",
+              "key": key, "text": text, "why": why, "ts": _now(),
+              "last": _now(), "seen": 1, "state": "open"}
+        its.append(it)
+        _save(_prune(its))
+        return it
+
+
 def set_state(item_id, state):
     if state not in STATES:
         return False
@@ -134,6 +162,22 @@ def set_state(item_id, state):
                     i.pop("closed", None)
                 else:
                     i["closed"] = _now()
+                _save(_prune(its))
+                return True
+    return False
+
+
+def resolve(item_id, note):
+    """Close an OPEN [alarm] item as done with a 'resolved: ...' note (VIRGIL's
+    auto-close). Owner and self items are never touched here."""
+    with _LOCK:
+        its = _load()
+        for i in its:
+            if (i["id"] == str(item_id) and i.get("state") == "open"
+                    and i.get("src") == "alarm"):
+                i["state"] = "done"
+                i["closed"] = _now()
+                i["resolved"] = _clean(note)
                 _save(_prune(its))
                 return True
     return False
