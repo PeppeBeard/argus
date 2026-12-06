@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.4-alpha hotfix 1 - 2026-12-06
+
+- Closing Argus with X now stays closed (only crashes relaunch).
+- No more console windows popping up: VIRGIL's self-check no longer starts Ollama. He just sleeps and leaves a G.R.I.P.E. note when Ollama is off.
+
 ## v0.1.4-alpha - 2026-12-06
 
 - VIRGIL becomes the ARGUS butler: calm British manners, and approve-to-act cards for stop qBit, reboot and re-check. Nothing runs without your click.

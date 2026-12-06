@@ -2,7 +2,7 @@
   Argus HUD installer - pull the source, build a private Python venv, run setup.
 
   One line (PowerShell):
-    irm https://raw.githubusercontent.com/PeppeBeard/argus/v0.1.4-alpha/install.ps1 | iex
+    irm https://raw.githubusercontent.com/PeppeBeard/argus/v0.1.4-alpha.1/install.ps1 | iex
 
   The one-liner and -Ref are pinned to a release tag (release.ps1 stamps
   both), so you get the reviewed release, not whatever is on main right
@@ -24,7 +24,7 @@
 #>
 param(
     [string]$Repo = 'PeppeBeard/argus',
-    [string]$Ref = 'v0.1.4-alpha',               # RELEASE-PIN (release.ps1 stamps it). Branch or tag.
+    [string]$Ref = 'v0.1.4-alpha.1',               # RELEASE-PIN (release.ps1 stamps it). Branch or tag.
     [string]$Dir = (Join-Path $env:LOCALAPPDATA 'Argus\app'),
     [switch]$Autostart,                          # also start Argus at logon
     [switch]$NoLaunch,                           # don't start Argus (a board that was RUNNING is still restarted)
