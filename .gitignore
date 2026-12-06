@@ -45,3 +45,6 @@ release-out/
 
 # VIRGIL butler / voice runtime (lives in %APPDATA%\Argus)
 butler_proposals.json
+voices/
+*.onnx
+*.onnx.json
