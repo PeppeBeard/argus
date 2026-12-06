@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.4-alpha - 2026-12-06
+
+- VIRGIL becomes the ARGUS butler: calm British manners, and approve-to-act cards for stop qBit, reboot and re-check. Nothing runs without your click.
+- Optional local voice: Windows' own voice by default, nothing to download. /voice on, /voice test, /mute (1 hour). He only speaks urgent alarms and answers to your questions.
+- Hourly self-check: traps, data sources and Ollama, with self-heal from a fixed menu. Anything he can't fix lands on G.R.I.P.E. tagged [self].
+- Grounding: facts come from board data, with source tags and a fact-checker. No invented alarms.
+- MARKET: VIRGIL reads the MARKET lane correctly again.
+- G.R.I.P.E.: resolved alarms close themselves once the check passes and things stay quiet.
+- VRAM: background work no longer keeps the model loaded. GPU VRAM is graded amber from 85% and red from 95%, honestly attributed, and a round is never green while it's high.
+
 ## v0.1.3-alpha hotfix 4 - 2026-12-06
 
 - Updating no longer leaves your board shut down: a running board restarts by itself
