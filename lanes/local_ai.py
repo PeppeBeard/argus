@@ -812,16 +812,20 @@ def t_katana_pulse():
     return "\n".join(out)
 
 
-def _portfolio_book():
-    """PORTFOLIO list from stock_lane.py, read with ast (never executed, so
-    no feed threads; always the current file, edits included)."""
+def _stock_minor():
+    """MINOR (quote currencies in minor units) from stock_lane.py, read with
+    ast: never imported, because a second import of stock_lane in the board
+    process bumps its generation and retires the live price refresher."""
     import ast
-    src = (LANES / "stock_lane.py").read_text(encoding="utf-8")
-    for node in ast.parse(src).body:
-        if isinstance(node, ast.Assign) and any(
-                getattr(t, "id", "") == "PORTFOLIO" for t in node.targets):
-            return ast.literal_eval(node.value)
-    return []
+    try:
+        src = (LANES / "stock_lane.py").read_text(encoding="utf-8")
+        for node in ast.parse(src).body:
+            if isinstance(node, ast.Assign) and any(
+                    getattr(t, "id", "") == "MINOR" for t in node.targets):
+                return ast.literal_eval(node.value)
+    except Exception as e:
+        _log(f"stock MINOR unreadable: {e!r}")
+    return {}
 
 
 def _trading_days_this_month():
@@ -830,67 +834,102 @@ def _trading_days_this_month():
                if datetime.date(d.year, d.month, day).weekday() < 5)
 
 
-def t_market_read():
-    """Portfolio digest in SEK from the MARKET lane's cached quotes.
-    Local numbers only: no network, nothing leaves the PC."""
+def _book_size_on_disk():
+    """How many holdings the private config holds (count only, no parsing):
+    tells 'no book' apart from 'book but no live lane'."""
+    try:
+        p = _cfg.get("portfolio")
+        return len(p) if isinstance(p, list) else 0
+    except Exception:
+        return 0
+
+
+def _market_data():
+    """Same numbers the MARKET tile renders (stock_lane render_stock math),
+    from the stock lane's own collect() output in the board snapshot: its
+    cleaned book, cached quotes and FX. Returns (dict, None) or (None, why)."""
     fn = _CFG["snapshot"]
-    if not fn:
-        return "live board data is not wired in"
-    st = (fn() or {}).get("stock") or {}
-    quotes, fx = st.get("quotes") or {}, st.get("fx")
+    st = ((fn() or {}).get("stock") if fn else None)
+    if not isinstance(st, dict):
+        n = _book_size_on_disk()
+        return None, ("no data: the MARKET lane isn't in the board snapshot"
+                      + (f" (the book has {n} holding(s) but no live prices)"
+                         if n else ""))
+    if st.get("_err"):
+        return None, f"no data: MARKET lane error: {str(st['_err'])[:120]}"
+    book = st.get("book") or []
+    if not book:
+        return None, "no data: the MARKET book is empty (no holdings saved)"
+    quotes = st.get("quotes") or {}
     if not quotes:
-        return "MARKET lane has no quotes yet: " + str(st.get("err") or "feed warming up")
-    book = _portfolio_book()
+        return None, ("no data: MARKET has no prices yet: "
+                      + str(st.get("err") or "feed warming up")[:120])
+    base = str(st.get("base") or "SEK")
+    fx = (st.get("fx") or {}) if st.get("fx_base") == base else {}
+    minor = _stock_minor()
     mtd_n = _trading_days_this_month()
-    cap = day = cost = mv_then_m = mv_then_1m = 0.0
+    cap = day = then_m = then_1m = 0.0
+    pl = cost_sum = None
     rows, offline = [], []
     for p in book:
         q = quotes.get(p.get("yahoo"))
         if not q or q.get("price") is None:
             offline.append(p.get("name"))
             continue
-        usd = q.get("currency") == "USD"
-        k = (fx or 0) if usd else 1
-        if usd and not fx:
+        major, div = minor.get(q.get("currency") or "", (str(q.get("currency") or "").upper(), 1.0))
+        rate = 1 if major == base else fx.get(major)
+        if not rate:
             offline.append(p.get("name"))
             continue
-        sh, px = p.get("shares", 0), q["price"]
+        k = rate / div
+        sh, px = float(p.get("shares") or 0), q["price"]
         mv = px * sh * k
         cap += mv
         if q.get("prev_close"):
             day += (px - q["prev_close"]) * sh * k
         if p.get("cost") is not None:
-            cost += p["cost"] * sh * k
+            pl = (pl or 0) + (px - p["cost"]) * sh * k
+            cost_sum = (cost_sum or 0) + p["cost"] * sh * k
         hist = q.get("hist") or []
-        h_m = hist[-(mtd_n + 1)] if len(hist) > mtd_n else None   # last close of prev month (approx)
+        h_m = hist[-(mtd_n + 1)] if len(hist) > mtd_n else None   # ~last close of prev month
         h_1m = hist[-22] if len(hist) >= 22 else None              # ~21 trading days ago
-        mv_then_m += (h_m or px) * sh * k
-        mv_then_1m += (h_1m or px) * sh * k
+        then_m += (h_m or px) * sh * k
+        then_1m += (h_1m or px) * sh * k
         pct = lambda a: round((px - a) / a * 100, 1) if a else None
         rows.append({"name": p.get("name"), "kind": p.get("kind"),
-                     "value_sek": round(mv), "day_pct": pct(q.get("prev_close")),
+                     "value": round(mv), "day_pct": pct(q.get("prev_close")),
                      "mtd_pct": pct(h_m), "1m_pct": pct(h_1m),
                      "vs_cost_pct": pct(p.get("cost")),
                      "stale": bool(q.get("_stale"))})
-    rows.sort(key=lambda r: -r["value_sek"])
-    out = {
-        "capital_sek": round(cap), "day_pl_sek": round(day),
-        "total_pl_sek": round(cap - cost) if cost else None,
-        "total_pl_pct": round((cap - cost) / cost * 100, 1) if cost else None,
-        "month_to_date_pct": round((cap - mv_then_m) / mv_then_m * 100, 2)
-        if mv_then_m else None,
+    if not rows:
+        return None, (f"no data: none of the {len(book)} holding(s) has a "
+                      "usable price right now")
+    rows.sort(key=lambda r: -r["value"])
+    return {
+        "base": base, "capital": round(cap), "day_pl": round(day),
+        "total_pl": round(pl) if pl is not None else None,
+        "total_pl_pct": round(pl / cost_sum * 100, 1) if cost_sum else None,
+        "month_to_date_pct": round((cap - then_m) / then_m * 100, 2)
+        if then_m else None,
         "month_to_date_note": f"approx, {mtd_n} trading days this month",
-        "one_month_pct": round((cap - mv_then_1m) / mv_then_1m * 100, 2)
-        if mv_then_1m else None,
+        "one_month_pct": round((cap - then_1m) / then_1m * 100, 2)
+        if then_1m else None,
         "feed_age_s": round(time.time() - st["ok_at"]) if st.get("ok_at") else None,
         "offline": offline, "holdings": rows,
-        "note": "Yahoo quotes are delayed; funds update once a day (NAV)."}
-    return json.dumps(out, ensure_ascii=False)[:6000]
+        "note": "Yahoo quotes are delayed; funds update once a day (NAV)."}, None
 
+
+def t_market_read():
+    """Portfolio digest in the book's base currency, the MARKET tile's own
+    numbers. Local only: no network, nothing leaves the PC."""
+    m, why = _market_data()
+    if m is None:
+        return why                  # never a 0 that looks like a reading
+    return json.dumps(m, ensure_ascii=False)[:6000]
 
 TOOLS = {
     "market_read": (t_market_read, "The owner's portfolio from the MARKET lane: "
-                    "capital in SEK, day P/L, total P/L vs cost, month-to-"
+                    "capital in the book's base currency, day P/L, total P/L vs cost, month-to-"
                     "date and 1-month change, per-holding moves.", {}),
     "board_status": (t_board_status, "Live board telemetry. No lane = one-line "
                      "summary of every lane; lane = that lane's full data "
@@ -1420,6 +1459,9 @@ MAX_GRIPE_SHOWN = 15           # gripe lines on the rail per answer
 
 _FACT_RES = (
     ("gripe", _GRIPE_Q),
+    ("market", re.compile(
+        r"\b(portfolio|market|stocks?|equit\w*|capital|holdings?|"
+        r"funds?|invest\w*|pnl|p\s?/\s?l)\b", re.I)),
     ("drives", re.compile(
         r"\b(drives?|disks?|hdds?|ssds?|smart|crc|temps?|temperatures?|hot|"
         r"heat|raid|snapraid|parity|sd[a-z]|nvme\w*|storage|space)\b", re.I)),
@@ -1433,6 +1475,7 @@ _FACT_RES = (
         r"failed|trouble)\b", re.I)),
 )
 _FACT_SRC = {"gripe": "gripe board",
+             "market": "MARKET lane (book, cached quotes)",
              "alarms": "rulebook alarms, console",
              "drives": "board data (SMART, disks, temps)",
              "services": "board data (hosts, ports, containers)"}
@@ -1623,7 +1666,43 @@ def _facts_services():
     return out
 
 
-_FACTS = {"gripe": _facts_gripe, "alarms": _facts_alarms,
+def _money(v, cur):
+    return f"{v:,.0f}".replace(",", " ") + f" {cur}"
+
+
+def _facts_market():
+    """The MARKET tile's own numbers, worded here. What the book did, never
+    what to do with it (MONEY rules)."""
+    m, why = _market_data()
+    if m is None:
+        return ["[board] " + why]
+    cur = m["base"]
+    sign = lambda v: ("+" if v >= 0 else "-") + _money(abs(v), cur)
+    out = [f"[board] MARKET capital {_money(m['capital'], cur)}",
+           f"[board] day P/L {sign(m['day_pl'])}"]
+    if m.get("total_pl") is not None:
+        out.append(f"[board] total P/L vs cost {sign(m['total_pl'])}"
+                   + (f" ({m['total_pl_pct']:+.1f}%)"
+                      if m.get("total_pl_pct") is not None else ""))
+    if m.get("month_to_date_pct") is not None:
+        out.append(f"[board] month to date {m['month_to_date_pct']:+.1f}% (approx)")
+    for r in m["holdings"][:8]:
+        bits = [f"value {_money(r['value'], cur)}"]
+        if r.get("day_pct") is not None:
+            bits.append(f"day {r['day_pct']:+.1f}%")
+        if r.get("stale"):
+            bits.append("price stale")
+        out.append(f"[board] {r['name']}: " + ", ".join(bits))
+    if len(m["holdings"]) > 8:
+        out.append(f"[board] (+{len(m['holdings']) - 8} smaller holdings on the tile)")
+    if m.get("offline"):
+        out.append(f"[board] {len(m['offline'])} holding(s) have no price right now")
+    if (m.get("feed_age_s") or 0) > 900:
+        out.append(f"[board] heads up: prices are {m['feed_age_s'] // 60} min old")
+    return out
+
+
+_FACTS = {"gripe": _facts_gripe, "market": _facts_market, "alarms": _facts_alarms,
           "drives": _facts_drives, "services": _facts_services}
 
 # --- post-answer fact-checker -------------------------------------------
@@ -1998,17 +2077,17 @@ def fixed_brief_lines():
 def market_line():
     """MARKET line, numbers and verdict computed here, not by the model.
     Describes what the book did; it is not advice."""
-    try:
-        m = json.loads(t_market_read())
-    except (ValueError, TypeError):
-        return "MARKET: no data (" + t_market_read()[:120] + ")"
-    kr = lambda v: f"{v:+,.0f}".replace(",", " ") + " kr"
+    m, why = _market_data()
+    if m is None:
+        return "MARKET: " + why
+    cur = m["base"]
+    kr = lambda v: f"{v:+,.0f}".replace(",", " ") + f" {cur}"
     mtd = m.get("month_to_date_pct")
     verdict = ("no month data yet" if mtd is None else
                "month looking good" if mtd >= 1 else
                "month is noodles" if mtd <= -1 else "month flat")
-    parts = [f"capital {m['capital_sek']:,.0f} kr".replace(",", " "),
-             f"day {kr(m['day_pl_sek'])}"]
+    parts = [f"capital {m['capital']:,.0f} {cur}".replace(",", " "),
+             f"day {kr(m['day_pl'])}"]
     if mtd is not None:
         parts.append(f"month-to-date {mtd:+.1f}%")
     if m.get("total_pl_pct") is not None:
