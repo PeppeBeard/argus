@@ -19,7 +19,10 @@ CHECKS
           headroom for a cold model.
 
 SELF-HEAL WHITELIST (nothing else, ever)
-  1. Ollama not answering on this PC -> start `ollama serve` (local exe only)
+  (Ollama down is NOT healed: the owner quits it on purpose. VIRGIL goes
+  quiet and one [self] G.R.I.P.E. item says so. Starting `ollama serve`
+  here once left a detached server whose model runners flashed console
+  windows on every load.)
   2. VRAM short for a cold model -> a smaller downloaded model from the
      virgil_models ladder for the next hour, then back
   3. corrupt virgil_chat.jsonl / virgil_memory.json / gripe.json -> moved
@@ -33,7 +36,6 @@ reloads it before every run: edits here apply on the next check.
 import datetime
 import json
 import os
-import subprocess
 import time
 from pathlib import Path
 
@@ -56,9 +58,7 @@ INVENTED = ("SnapRAID sync failed", "52 files", "drive 3", "85", "DARNER-CHECK")
 LOG_STALE_S = 2 * 3600         # activity.log must move within this while on watch
 ERRORS_GRIPE = 5               # Ollama errors per hour before it's a gripe
 HEAL_SECS = 3600               # smaller-model fallback lasts this long
-NO_WINDOW = 0x08000000
-DETACHED = 0x00000008
-_popen = subprocess.Popen      # the one process start allowed (tests swap it)
+_popen = None                  # the self-check starts no processes, ever
 _sleep = time.sleep
 
 
@@ -279,10 +279,6 @@ def check_files(r):
 
 
 # ----------------------------------------------------------------- ollama --
-def _local(url):
-    return url.rstrip("/") in (vm.DEFAULT_URL, "http://localhost:11434")
-
-
 def _tags(url):
     try:
         return vm.api("/api/tags", url=url, timeout=5)
@@ -298,28 +294,11 @@ def check_ollama(r):
     url = ai._ollama()
     tags = _tags(url)
     if tags is None:
-        exe = vm.ollama_exe()
-        if _local(url) and exe:
-            try:
-                _popen([exe, "serve"], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       creationflags=NO_WINDOW | DETACHED, close_fds=True)
-            except Exception as e:
-                ai._log(f"self-check: ollama serve failed to start: {e!r}")
-            for _ in range(8):
-                _sleep(1)
-                tags = _tags(url)
-                if tags is not None:
-                    break
-            if tags is not None:
-                r.fixed("Ollama wasn't answering: started `ollama serve`")
-        if tags is None:
-            r.problem("ollama-down", vm.not_running_hint(url),
-                      "Ollama's /api/tags didn't answer"
-                      + (" even after starting it" if _local(url) and exe else ""))
-            return
-    else:
-        r.ok("Ollama answers")
+        # never started from here: quitting Ollama is the owner's call
+        r.problem("ollama-down", vm.not_running_hint(url),
+                  "Ollama's /api/tags didn't answer")
+        return
+    r.ok("Ollama answers")
     n = int(ai._STATS.get("ollama_err", 0))
     delta = max(0, n - int(ai._SELF.get("err_seen", 0)))
     ai._SELF["err_seen"] = n

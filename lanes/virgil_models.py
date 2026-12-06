@@ -166,5 +166,6 @@ def not_running_hint(url=DEFAULT_URL):
     if url.rstrip("/") != DEFAULT_URL:
         return f"Ollama doesn't answer at {url} (check the ollama_url in config.json)"
     if ollama_exe():
-        return "Ollama is installed but not running: start the Ollama app (tray icon)"
+        return ("Ollama isn't running. VIRGIL is asleep until you start it "
+                "(tray, or run `ollama serve`)")
     return f"Ollama isn't installed. Get it free at {DOWNLOAD_URL}, start it, then type /setup"

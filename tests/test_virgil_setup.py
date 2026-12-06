@@ -206,7 +206,7 @@ def test_ollama_missing_and_stopped_hints():
         vm.DEFAULT_URL = "http://127.0.0.1:9"
         assert "ollama.com/download" in vm.not_running_hint("http://127.0.0.1:9")
         vm.ollama_exe = lambda: "C:/x/ollama.exe"
-        assert "not running" in vm.not_running_hint("http://127.0.0.1:9")
+        assert "isn't running" in vm.not_running_hint("http://127.0.0.1:9")
     finally:
         vm.DEFAULT_URL = real
 

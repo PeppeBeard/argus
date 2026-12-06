@@ -147,8 +147,9 @@ def test_failing_trap_rolls_back_on_the_second_fail():
         ai._fact_kind = real
 
 
-def test_ollama_down_only_starts_the_local_exe():
-    """Whitelist: the only process the self-check may start is `ollama serve`."""
+def test_ollama_down_starts_nothing_and_says_so_once():
+    """Ollama down: no process at all (the owner quits it on purpose), one
+    deduped [self] gripe, VIRGIL stays asleep."""
     def boom(*a, **k):
         raise AssertionError(f"forbidden process call: {a!r}")
     saved = (subprocess.Popen, subprocess.run, subprocess.call,
@@ -159,14 +160,14 @@ def test_ollama_down_only_starts_the_local_exe():
     OLLAMA_UP[0] = False
     try:
         res = sc.run(ai)
-        assert POPEN == [[FAKE_EXE, "serve"]]
+        assert POPEN == [] and res["healed"] == []
         assert "ollama-down" in res["problems"]
-        POPEN.clear()
-        state = iter([False, True])                       # comes up after start
-        sc.vm.api = lambda *a, **k: TAGS if next(state, True) else (_ for _ in ()).throw(OSError())
-        res = sc.run(ai)
-        assert POPEN == [[FAKE_EXE, "serve"]]
-        assert any("started `ollama serve`" in h for h in res["healed"])
+        assert any("Ollama isn't running. VIRGIL is asleep until you start it"
+                   in l for l in res["lines"]), res["lines"]
+        sc.run(ai)
+        items = [i for i in gripe_store.items()
+                 if i.get("key") == "self:ollama-down" and i.get("state") == "open"]
+        assert len(items) == 1                            # deduped, not one per hour
     finally:
         (subprocess.Popen, subprocess.run, subprocess.call,
          subprocess.check_output, os.system) = saved
