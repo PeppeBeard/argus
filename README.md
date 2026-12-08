@@ -160,6 +160,25 @@ Pocket opens no port at home: the board pushes a small, scrubbed snapshot to a
 relay in *your own* Cloudflare account. It never sends IPs, MACs, account names,
 drive serials or market data. More in [docs/POCKET.md](docs/POCKET.md).
 
+### VIRGIL's voice (no account)
+
+VIRGIL can also talk and listen. It runs entirely on your PC, needs no account
+and is off until you turn it on. Type these in VIRGIL's chat:
+
+| Command | What it gives you | Download |
+|---|---|---|
+| `/voice on` | He reads his answers aloud with Windows' own voice | none |
+| `/voice engine kokoro` | A natural voice ([Kokoro](https://github.com/thewh1teagle/kokoro-onnx), British male by default, `/voice bf_emma` etc. to change) | ~440 MB |
+| `/ears on` | Push-to-talk: hold **Right Ctrl** on its own, ask out loud, let go | ~170–560 MB, Whisper sized to your CPU |
+
+The packages come from a hash-locked [`requirements-voice.txt`](requirements-voice.txt)
+and the models are checksum-pinned. All of it goes to `%LOCALAPPDATA%\Argus\models`.
+Speech-to-text ([faster-whisper](https://github.com/SYSTRAN/faster-whisper)) uses the
+GPU only when there's VRAM to spare next to VIRGIL's model, otherwise the CPU. The
+mic is open only while you hold the key. Change the key, mic or model with `/ears key`,
+`/ears mic` or `/ears model`. The **MUTE** chip on VIRGIL's tab mutes him. Voice adds no
+actions: a spoken question is just a question, never a command.
+
 ## Configure
 
 Everything personal lives in `%APPDATA%\Argus`, outside the app folder and never
@@ -169,7 +188,8 @@ in git: `config.json`, logs, board state and the login file. Start from
 - **board_user** is a low-privilege account the board polls with (SSH key, no password).
 - **admin_user** is your own account, used for terminal tabs and the file explorer
   (your SSH key, or one held by `ssh-agent`).
-- **virgil** holds VIRGIL's model and where he runs (the `/` commands write it for you).
+- **virgil** holds VIRGIL's model and where he runs, plus his optional voice
+  (`voice*`, `ears*`). The `/` commands write it for you.
 
 ## Write a lane
 

@@ -40,7 +40,10 @@
   "nas_share_drive": "",
   "portfolio": [],
   "market": {"base": "SEK"},
-  "virgil": {"enabled": false, "model": "", "device": "auto", "ollama_url": ""},
+  "virgil": {"enabled": false, "model": "", "device": "auto", "ollama_url": "",
+             "voice": false, "voice_engine": "sapi", "voice_name": "",
+             "ears": false, "ears_key": "rctrl", "ears_mic": "", "ears_model": "small.en",
+             "ears_device": "auto", "voice_hint": true},
   "pocket": {"enabled": false, "url": "", "interval_s": 300},
   "hud_dir": "",
   "terminal_cwd": ""

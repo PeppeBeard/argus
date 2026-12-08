@@ -9,6 +9,11 @@
   - Pair a phone by scanning a QR code, then add the page to your home screen. Each phone has its own token, and you can revoke one at any time.
   - It opens no home ports and has no actions. IPs, MACs, account names, serials and market data never leave the PC.
   - The board shows a one-time notice about Pocket (SET UP / LATER / NO THANKS), and `argus_setup.py` offers it at the end.
+- VIRGIL's voice (optional, no account, all on your PC): `/voice engine kokoro` gives him a natural voice, and `/ears on` adds push-to-talk (hold Right Ctrl, ask, let go).
+  - Set up from VIRGIL's chat: hash-locked packages and checksum-pinned models download only after you opt in. A dismissable tip points to it.
+  - Speech-to-text uses the GPU only when there's VRAM to spare next to VIRGIL's model, otherwise the CPU. The mic is open only while you hold the key.
+  - Key, mic, Whisper size and voice are set from chat. The MUTE chip is now a toggle.
+  - VIRGIL stays read-only: a spoken question can never become a command.
 
 ## v0.1.4-alpha hotfix 1 - 2026-12-06
 
