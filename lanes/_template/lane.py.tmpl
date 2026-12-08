@@ -1,0 +1,149 @@
+"""__TITLE__ - __DESC__
+
+Community lane by __AUTHOR__. Manifest: lanes/__ID__.lane.json.
+Rules this file follows (scripts/check-lane.py enforces them,
+docs/lanes/AUTHORING.md explains them):
+  * no top-level code besides imports, constants and defs: the board
+    re-imports this file on every save (hot reload)
+  * machine data (hosts, paths, names) comes from config.json
+    "lane_settings": {"__ID__": {...}}, never from this file
+  * collect() returns the locked payload while the board is locked
+  * RENDER_JS declares only `var`s and functions starting with
+    __PREFIX__ / __PFXU__ (plus render___ID__), and builds the DOM in
+    __PREFIX__Mount()
+"""
+import importlib
+import json
+import time
+
+import argus_config as _cfg
+import lane_layout
+importlib.reload(lane_layout)       # shared tile look: edits apply on the next save
+import overwatch_auth
+
+LANE_ID = "__ID__"
+TITLE = "__TITLE__"
+RENDER_FN = "render___ID__"
+COLLECT_KEYS = ["__ID___locked", "__ID___items", "__ID___updated"]
+CONSUME_KEYS = []
+
+
+def _unlocked():
+    try:
+        return bool(overwatch_auth.unlocked())
+    except Exception:
+        return False
+
+
+def _settings():
+    """This lane's block of config.json: {"lane_settings": {"__ID__": {...}}}."""
+    s = (_cfg.get("lane_settings") or {}).get(LANE_ID) or {}
+    return s if isinstance(s, dict) else {}
+
+
+def collect(ctx=None):
+    """Runs every 2s on the board's telemetry thread. Keep it fast (well
+    under a second): cache anything slow and refresh it on a timer here.
+    Whatever you return lands in the page as d.__ID__."""
+    if not _unlocked():
+        return {"__ID___locked": True, "__ID___items": [], "__ID___updated": None}
+    greeting = str(_settings().get("greeting") or "hello, board")
+    items = [{"label": "GREETING", "value": greeting[:60]},
+             {"label": "LOCAL TIME", "value": time.strftime("%H:%M:%S")}]
+    return {"__ID___locked": False, "__ID___items": items,
+            "__ID___updated": time.time()}
+
+
+def command(cmd, *_):
+    """Button presses from the tile: lane_cmd('__ID__', json). Keep a
+    whitelist of ops; never run what the page sends."""
+    if not _unlocked():
+        return {"ok": False, "msg": "board is locked"}
+    try:
+        req = json.loads(cmd)
+    except ValueError:
+        return {"ok": False, "msg": "bad request"}
+    if not isinstance(req, dict):
+        return {"ok": False, "msg": "bad request"}
+    if req.get("op") == "ping":
+        return {"ok": True, "msg": "pong " + time.strftime("%H:%M:%S")}
+    return {"ok": False, "msg": "unknown op"}
+
+
+CSS = lane_layout.css("#l__ID__") + """
+#l__ID__ .__PREFIX__-empty { color:var(--dim); font-size:11px; padding:6px 2px; }
+#l__ID__ .__PREFIX__-msg { font-size:10px; color:var(--yellow); min-height:12px; }
+#l__ID__ .__PREFIX__-btns button { font:inherit; font-size:10px; letter-spacing:1px;
+  padding:2px 6px; background:transparent; color:var(--dim);
+  border:1px solid var(--border); cursor:pointer; }
+#l__ID__ .__PREFIX__-btns button:hover { color:var(--red); border-color:var(--red); }
+"""
+
+BODY_HTML = '<div id="l__ID__">&gt; loading...</div>'
+
+RENDER_JS = r"""
+/* __TITLE__ - every global starts with __PREFIX__ / __PFXU__ (hot-reload safe). */
+var __PFXU__ = __PFXU__ || { msg: '', last: null };   /* survives a hot reload */
+
+function __PREFIX__Mount(){
+  /* Build the tile once; a hot reload may hand us a fresh empty root. */
+  var root = document.getElementById('l__ID__');
+  if(!root) return null;
+  var body = document.getElementById('l__ID__-body');
+  if(body) return body;
+  root.textContent = '';
+  var msg = document.createElement('div');
+  msg.className = '__PREFIX__-msg';
+  msg.id = 'l__ID__-msg';
+  body = document.createElement('div');
+  body.id = 'l__ID__-body';
+  var btns = document.createElement('div');
+  btns.className = '__PREFIX__-btns';
+  var ping = document.createElement('button');
+  ping.textContent = 'PING';
+  ping.addEventListener('click', function(){ __PREFIX__Act('ping'); });
+  btns.appendChild(ping);
+  root.appendChild(msg);
+  root.appendChild(body);
+  root.appendChild(btns);
+  return body;
+}
+
+function render___ID__(d){
+  var body = __PREFIX__Mount();
+  if(!body) return;
+  __PFXU__.last = d;
+  var msg = document.getElementById('l__ID__-msg');
+  if(msg) msg.textContent = __PFXU__.msg;
+  var n = (d && d.__ID__) || {};
+  if(n._err){
+    laneSetHtml(body, '<div class="__PREFIX__-empty">&gt; lane error: ' + esc(n._err) + '</div>');
+    return;
+  }
+  if(n.__ID___locked){
+    laneSetHtml(body, '<div class="__PREFIX__-empty">&gt; locked</div>');
+    return;
+  }
+  var items = n.__ID___items || [];
+  if(!items.length){
+    laneSetHtml(body, '<div class="__PREFIX__-empty">&gt; waiting for data...</div>');
+    return;
+  }
+  var h = '<div class="grp">STATUS</div><div class="grid">';
+  for(var i = 0; i < items.length; i++){
+    h += cardHtml({ lab: esc(items[i].label), val: esc(items[i].value) });
+  }
+  laneSetHtml(body, h + '</div>');
+}
+
+async function __PREFIX__Act(op){
+  var r;
+  try{
+    if(!window.pywebview || !window.pywebview.api || !window.pywebview.api.lane_cmd)
+      throw new Error('board needs a restart to enable lane buttons');
+    r = JSON.parse(await window.pywebview.api.lane_cmd('__ID__', JSON.stringify({op: op})));
+  }catch(e){ r = { ok: false, msg: String(e && e.message || e) }; }
+  __PFXU__.msg = r.ok ? (r.msg || '') : ('✖ ' + (r.msg || 'failed'));
+  if(__PFXU__.last) render___ID__(__PFXU__.last);
+}
+"""

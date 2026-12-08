@@ -169,3 +169,16 @@ before you attach it, because it can name your machines.
 
 MIT, see [LICENSE](LICENSE). The vendored xterm.js files in `lanes/vendor` keep
 their own MIT licenses.
+## Write a lane
+
+Lanes (board tiles) are two files: a Python module and a small manifest.
+`python scripts\new-lane.py <id>` scaffolds one,
+`python scripts\check-lane.py <id>` checks it, and
+`python scripts\try-lane.py <id>` puts it on your own board. All of this
+works offline and needs **no account**. Sharing a lane with everyone is
+optional and goes through a GitHub pull request, which needs a free GitHub
+account. Start with the
+[lane author guide](docs/lanes/AUTHORING.md) and the
+[trust model](docs/lanes/TRUST.md). Community lanes reach users only after
+review, inside a normal Argus update. Argus never installs lanes from a URL.
+

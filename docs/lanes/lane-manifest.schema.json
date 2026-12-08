@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "argus-lane-manifest-v1",
+  "title": "Argus lane manifest",
+  "description": "lanes/<id>.lane.json - what a community lane is, what it touches, and how it behaves when the board is locked. Read by scripts/check-lane.py and by the reviewer. See docs/lanes/MANIFEST.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "id", "title", "version", "author", "license",
+               "description", "js_prefix", "permissions", "shows_when_locked"],
+  "properties": {
+    "schema": {"const": 1},
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{1,15}$",
+      "description": "Lane id. Same as LANE_ID, the file name lanes/<id>_lane.py and the root element id l<id>."
+    },
+    "title": {"type": "string", "minLength": 1, "maxLength": 24,
+              "description": "Tile header. Same as TITLE in the module."},
+    "version": {"type": "string",
+                "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.]+)?$"},
+    "author": {"type": "string", "minLength": 1, "maxLength": 60,
+               "description": "Your GitHub handle. Public: no real name or email needed."},
+    "license": {"enum": ["MIT"],
+                "description": "Lanes ship inside Argus, which is MIT."},
+    "description": {"type": "string", "minLength": 10, "maxLength": 200},
+    "min_argus": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+",
+                  "description": "Oldest Argus version the lane runs on."},
+    "js_prefix": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{1,7}$",
+      "description": "Every global the lane's JS declares starts with this (functions: cdMount; vars: CD or cdState). RENDER_FN render_<id> is the one exception."
+    },
+    "permissions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"enum": ["network", "ssh", "subprocess", "files_read",
+                         "files_write", "commands"]},
+      "description": "What the lane's Python does beyond computing numbers. The checker fails a lane that does something it did not declare."
+    },
+    "endpoints": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "string",
+                "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"},
+      "description": "Public internet host names the lane calls (needs 'network'). Hosts on the user's own LAN never go here: they come from config.json."
+    },
+    "shows_when_locked": {
+      "type": "boolean",
+      "description": "false: collect() returns an empty, locked payload while the board is locked (the default answer for anything personal). true: the data is harmless to show on a locked screen, and the reviewer has to agree."
+    },
+    "settings": {
+      "type": "object",
+      "description": "Keys the lane reads from config.json \"lane_settings\": {\"<id>\": {...}}. Machine-specific data lives there, never in code.",
+      "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,31}$"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "description"],
+        "properties": {
+          "type": {"enum": ["string", "number", "boolean", "array", "object"]},
+          "description": {"type": "string", "minLength": 3, "maxLength": 200},
+          "default": {}
+        }
+      }
+    },
+    "homepage": {"type": "string", "pattern": "^https://"}
+  }
+}

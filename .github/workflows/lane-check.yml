@@ -1,0 +1,46 @@
+# Lane check: runs scripts/check-lane.py on the lanes a pull request touches.
+# Safe for PRs from forks: the checker never imports lane Python, and this
+# runs on `pull_request` (read-only token, no secrets). Never switch it to
+# pull_request_target - that would run a stranger's JS with write access.
+name: lane-check
+
+on:
+  pull_request:
+    paths:
+      - "lanes/**"
+      - "scripts/check-lane.py"
+      - "scripts/new-lane.py"
+      - "docs/lanes/**"
+      - "tests/test_check_lane.py"
+  push:
+    branches: [main]
+    paths:
+      - "lanes/**"
+      - "scripts/check-lane.py"
+      - "docs/lanes/**"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Checker self-test
+        run: python tests/test_check_lane.py
+      - name: Lanes changed by this PR
+        if: github.event_name == 'pull_request'
+        run: python scripts/check-lane.py --changed "origin/${{ github.base_ref }}"
+      - name: Every community lane
+        run: python scripts/check-lane.py --all

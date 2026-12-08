@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Lane kit: write your own board tiles. `scripts/new-lane.py` scaffolds a lane from `lanes/_template`, `scripts/check-lane.py` checks it (manifest, permissions, lock, hot-reload-safe JS, no hard-coded hosts, privacy scan), `scripts/try-lane.py` puts it on your own board, and CI runs the checker on pull requests. No account needed. GitHub is only for sharing a lane. Guide, manifest schema and trust model live in `docs/lanes`.
+- COUNTDOWN sample lane (days left until dates in `lane_settings`). It is not in the install list yet.
+
 ## v0.1.4-alpha hotfix 1 - 2026-12-06
 
 - Closing Argus with X now stays closed (only crashes relaunch).

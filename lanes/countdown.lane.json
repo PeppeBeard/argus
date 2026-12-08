@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "countdown",
+  "title": "COUNTDOWN",
+  "version": "0.1.0",
+  "author": "argus-maintainers",
+  "license": "MIT",
+  "description": "Days left until the dates you list in config.json lane_settings.",
+  "min_argus": "0.1.4",
+  "js_prefix": "cd",
+  "permissions": ["commands"],
+  "endpoints": [],
+  "shows_when_locked": false,
+  "settings": {
+    "events": {
+      "type": "array",
+      "description": "Dates to count down to: [{\"name\": \"Trip\", \"date\": \"YYYY-MM-DD\"}], up to 40.",
+      "default": []
+    },
+    "keep_past_days": {
+      "type": "number",
+      "description": "How many days a date stays on the tile after it passed (SHOW PAST).",
+      "default": 7
+    }
+  }
+}
