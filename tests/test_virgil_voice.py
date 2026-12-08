@@ -9,6 +9,7 @@ import time
 
 HOME = tempfile.mkdtemp(prefix="argus-virgil-voice-")
 os.environ["ARGUS_HOME"] = HOME
+os.environ["ARGUS_MODELS"] = os.path.join(HOME, "models")   # no real Kokoro/Whisper
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lanes"))
 
 import local_ai as ai             # noqa: E402
@@ -118,11 +119,48 @@ def test_locked_board_is_silent():
 
 
 def test_mute_and_unmute():
-    ok, why = ai.send("/mute")
-    assert ok and "1 hour" in why and vv.muted()
+    ok, why = ai.send("/mute")                       # the rail chip: a toggle
+    assert ok and "muted" in why and vv.muted()
     assert not ai._speak("nope.") and not ai.command("/voice test")[0]
+    assert vv.MUTE_FILE.is_file()                    # survives a board restart
+    ok, why = ai.send("/mute")
+    assert ok and why == "voice unmuted" and not vv.muted()
+    ok, why = ai.send("/mute 1h")
+    assert ok and "1 hour" in why and vv.muted()
     assert ai.command("/unmute")[0] and not vv.muted()
     assert ai._speak("back.") and heard() == ["back."]
+
+
+def test_kokoro_engine_when_its_files_are_there():
+    assert vv.engine_for({"voice_engine": "kokoro"})[0] == "sapi"   # not downloaded
+    real = vv.kokoro_ready
+    vv.kokoro_ready = lambda: True
+    try:
+        assert vv.engine_for({"voice_engine": "kokoro"}) == ("kokoro", "bm_george")
+        assert vv.engine_for({"voice_engine": "auto", "voice_name": "bf_emma"})             == ("kokoro", "bf_emma")
+        assert vv.engine_for({"voice_engine": "sapi", "voice_name": "bm_george"})             == ("sapi", "Microsoft George")        # a Kokoro name isn't a SAPI voice
+    finally:
+        vv.kokoro_ready = real
+    assert ai.command("/voice engine kokoro")[0] and ai._vcfg()["voice_engine"] == "kokoro"
+    ai.command("/voice engine sapi")
+
+
+def test_spoken_question_is_never_a_command():
+    import virgil_ears as ve
+    assert ve.MIC == ai.MIC
+    assert ve.clean("  /butler approve abc ") == "butler approve abc"
+    seen = []
+    real = ai.command
+    ai.command = lambda t: seen.append(t) or (True, "x")
+    try:
+        ok, why = ai.send(ai.MIC + "/use evil:latest")
+        assert seen == []                            # went down the question path
+        ok, why = ai.send(ai.MIC + "  ")
+        assert not ok
+    finally:
+        ai.command = real
+    assert ai._vcfg()["ears"] is False               # opt-in
+    assert ai.command("/ears key nope")[0] is False
 
 
 def test_queue_drops_beyond_two_waiting():

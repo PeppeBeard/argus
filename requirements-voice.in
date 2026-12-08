@@ -1,0 +1,7 @@
+# Optional VIRGIL voice (push-to-talk + Kokoro). NOT installed by install.ps1:
+# the board installs it itself when the owner opts in (/ears on, /voice engine kokoro).
+# requirements-voice.txt is the hash-locked set built from this (see scripts/lock-voice.py).
+faster-whisper==1.2.1
+sounddevice==0.5.6
+numpy==2.5.5
+kokoro-onnx==0.6.1

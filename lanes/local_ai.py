@@ -98,6 +98,7 @@ RAIL_ALERT = "VIRGIL ALERT"    #                    ALERTS
 RAIL_ROUND = "VIRGIL ROUND"
 RAIL_BRIEF = "VIRGIL BRIEF"
 ALARM_TASK = "ARGUS ROUND"    # rulebook alarms, written by the composer
+MIC = "\U0001F3A4 "            # = virgil_ears.MIC: marks a spoken question
 
 NUM_CTX = 8192
 KEEP_ALIVE = "5m"              # chat: unload after 5 idle minutes
@@ -204,8 +205,12 @@ _CAPS = {}                     # model -> set of Ollama capabilities
 VCFG_DEFAULT = {"enabled": False, "model": "", "device": "auto",
                 "ollama_url": "", "learn": True,
                 "voice": False, "voice_name": "en_GB-alan-medium",
-                "voice_engine": "sapi"}            # voice: virgil_voice.py
+                "voice_engine": "sapi",            # voice: virgil_voice.py
+                "ears": False, "ears_key": "rctrl",  # push-to-talk: virgil_ears.py
+                "ears_mic": "", "ears_model": "small.en", "ears_device": "auto",
+                "voice_hint": True}                # the one-time "I can talk" tip
 DEVICES = ("auto", "gpu", "cpu")
+VOICE_ENGINES = ("auto", "kokoro", "piper", "sapi")
 
 
 def _vcfg():
@@ -221,10 +226,17 @@ def _vcfg():
     url = str(c["ollama_url"] or "").strip()
     c["ollama_url"] = url if url.startswith(("http://", "https://")) else vm.DEFAULT_URL
     c["voice"] = bool(c["voice"])
-    if c["voice_engine"] not in ("auto", "piper", "sapi"):
+    if c["voice_engine"] not in VOICE_ENGINES:
         c["voice_engine"] = "sapi"
     if not re.match(r"^[A-Za-z0-9 ._()\-]{1,60}$", str(c["voice_name"] or "")):
         c["voice_name"] = VCFG_DEFAULT["voice_name"]
+    c["ears"] = bool(c["ears"])
+    c["voice_hint"] = bool(c["voice_hint"])
+    for k in ("ears_key", "ears_mic", "ears_model"):
+        if not re.match(r"^[A-Za-z0-9 ._()\-]{0,60}$", str(c[k] or "")):
+            c[k] = VCFG_DEFAULT[k]
+    if c["ears_device"] not in DEVICES:
+        c["ears_device"] = "auto"
     return c
 
 
@@ -318,6 +330,8 @@ def _wire(log=None, snapshot=None, console=None):
             _SELF["heal"] = h
     _start("virgil-takes", _take_loop)
     _start("virgil-reports", _report_loop)
+    _ears_start()              # push-to-talk (nothing runs unless set up)
+    _start("virgil-voice-hint", _voice_hint_loop)
     c = _vcfg()
     if enabled():
         _log(f"on watch: model {c['model']} ({c['device']}), takes + rounds "
@@ -1354,6 +1368,10 @@ def send(text):
     text = str(text or "").strip()
     if text.startswith("/"):
         return command(text)
+    if text.startswith(MIC.strip()):   # spoken (virgil_ears): a question, never a command
+        text = text[len(MIC.strip()):].lstrip("/\\ ").strip()
+        if not text:
+            return False, "didn't catch that"
     kind = _fact_kind(text)
     if kind:              # Python answers facts; the model only comments, if awake
         if _CHAT_PENDING[0] >= 2:
@@ -1390,7 +1408,7 @@ def send(text):
 # ----------------------------------------------------------------- setup ---
 HELP = ("Commands: /use <model> (downloads it if needed), /auto /gpu /cpu "
         "(where it runs), /off /on, /status, /setup. Memory: /remember <note>, "
-        "/notes, /forget <n>, /learn on|off, /newchat. To-do: /gripe <text>. Butler: /butler. Voice: /voice on|off|test|<name>, /mute. "
+        "/notes, /forget <n>, /learn on|off, /newchat. To-do: /gripe <text>. Butler: /butler. Voice: /voice on|off|test|<name>|engine kokoro, /mute (toggle). Push-to-talk: /ears on|off. "
         "Health: /selfcheck.")
 
 
@@ -1509,7 +1527,7 @@ def _voice_status():
     who = (Path(str(target)).stem if eng == "piper" else target) if eng else target
     return (f"voice on: {eng or 'none'} ({who})"
             + (", muted for now" if vv.muted() else "")
-            + (f", Piper setup {vv._S['setup']}" if vv._S["setup"] else ""))
+            + (f", voice setup {vv._S['setup']}" if vv._S["setup"] else ""))
 
 
 def _voice_setup(name):
@@ -1525,14 +1543,184 @@ def _voice_setup(name):
     threading.Thread(target=job, daemon=True, name="virgil-voice-setup").start()
 
 
+def _kokoro_setup():
+    vv = _voice()
+    if _kit().running():
+        return
+
+    def job():
+        rail(RAIL_CHAT, "TASK", "voice setup (Kokoro)")
+        ok = vv.setup_kokoro(lambda l: rail(RAIL_CHAT, "STEP", "voice: " + l), _log)
+        rail(RAIL_CHAT, "DONE", "voice ready" if ok else "voice setup ended")
+    threading.Thread(target=job, daemon=True, name="virgil-kokoro-setup").start()
+
+
+def _ears():
+    """virgil_ears, imported once: it owns the key-watch thread."""
+    import virgil_ears
+    return virgil_ears
+
+
+def _kit():
+    import virgil_speechkit
+    return virgil_speechkit
+
+
+def _ears_room():
+    """MiB of VRAM Whisper may take without squeezing VIRGIL's own model:
+    free VRAM minus what his model still needs when it is cold, minus a
+    margin. 0 without an NVIDIA GPU, or when VIRGIL runs on the CPU anyway
+    because the card is short."""
+    g = _gpu()
+    if not g or not g.get("total"):
+        return 0
+    free = int(g["total"]) - int(g["used"])
+    me, c = _model(), _vcfg()
+    if me and c["enabled"] and c["device"] != "cpu":
+        try:
+            warm = any(me in (m.get("name"), m.get("model"))
+                       for m in _api("/api/ps", timeout=5).get("models") or [])
+        except Exception:
+            warm = False
+        if not warm:
+            free -= _need(me)
+    return max(0, free - 512)
+
+
+def _ears_start():
+    try:
+        return _ears().start(_vcfg, lambda: overwatch_auth.unlocked() and enabled(),
+                             _CFG["log"], room=_ears_room)
+    except Exception as e:
+        _log(f"ears unavailable: {e!r}")
+        return False
+
+
+def _ears_setup(name):
+    """Background: packages + Whisper model (opt-in only, from /ears on)."""
+    kit = _kit()
+    if kit.running():
+        return
+
+    def job():
+        rail(RAIL_CHAT, "TASK", "push-to-talk setup")
+        ok = kit.setup("ears", lambda l: rail(RAIL_CHAT, "STEP", "ears: " + l),
+                       whisper=name, log=_log)
+        if ok:
+            _ears_start()
+            key = _vcfg()["ears_key"]
+            rail(RAIL_CHAT, "STEP", f"ears: ready. Hold {key} alone, ask, let go")
+        rail(RAIL_CHAT, "DONE", "push-to-talk ready" if ok else "push-to-talk setup ended")
+    threading.Thread(target=job, daemon=True, name="virgil-ears-setup").start()
+
+
+EARS_HELP = ("/ears on|off, /ears key <rctrl|ralt|scrolllock|pause|xbutton1|xbutton2|"
+             "f13..f24>, /ears mic [part of name], /ears device auto|cpu|gpu, "
+             "/ears model <tiny.en|base.en|small.en|base|small>")
+
+
+def _ears_cmd(arg):
+    """/ears on|off|setup|key|mic|device|model|status. The owner's own typed
+    command is the ONLY thing that downloads anything for push-to-talk."""
+    ve, kit = _ears(), _kit()
+    sub = arg[0].lower() if arg else ""
+    c = _vcfg()
+    if sub in ("on", "setup", "install"):
+        name = c["ears_model"]
+        if not kit.whisper_ready(name):       # first time: size it for this CPU
+            name, why = kit.pick_whisper()
+            _set_vcfg(ears_model=name)
+        _set_vcfg(ears=True, voice_hint=False)
+        if kit.ears_ready(name):
+            _ears_start()
+            return True, ve.status()
+        _ears_setup(name)
+        return True, (f"push-to-talk on. Setting it up in the background: "
+                      f"{kit.mb(kit.ears_size(name))} (speech packages + Whisper "
+                      f"{name}, no account, stays on this PC). Progress on my tab")
+    if sub == "off":
+        _set_vcfg(ears=False)
+    elif sub == "key" and len(arg) > 1:
+        k = arg[1].lower()
+        if k not in ve.KEYS:
+            return False, "key must be one of: " + ", ".join(ve.KEYS)
+        _set_vcfg(ears_key=k)
+    elif sub == "mic":
+        name = " ".join(arg[1:])
+        if not name:
+            found = ve.mics()
+            return True, ("mics: " + "; ".join(found[:8]) + ". /ears mic <part of a name>"
+                          if found else "no mics found (or push-to-talk isn't set up)")
+        if not re.match(r"^[A-Za-z0-9 ._()\-]{0,60}$", name):
+            return False, "that isn't a device name"
+        _set_vcfg(ears_mic="" if name.lower() == "default" else name)
+    elif sub == "device" and len(arg) > 1 and arg[1].lower() in DEVICES:
+        _set_vcfg(ears_device=arg[1].lower())
+    elif sub == "model" and len(arg) > 1:
+        name = arg[1].lower()
+        if name not in kit.WHISPER:
+            return False, "model must be one of: " + ", ".join(kit.WHISPER)
+        _set_vcfg(ears_model=name)
+        if c["ears"] and not kit.whisper_ready(name):
+            _ears_setup(name)
+            return True, f"Whisper {name}: downloading {kit.mb(kit.ears_size(name))}, progress on my tab"
+    elif sub:
+        return False, EARS_HELP
+    return True, ve.status()
+
+
+VOICE_HINT_FIRST = 3 * 60          # after boot, once VIRGIL is up
+VOICE_HINT_EVERY = 7 * 86400       # at most weekly, until set up or dismissed
+
+
+def voice_hint_due(now=None):
+    c, st = _vcfg(), _load_state()
+    now = time.time() if now is None else now
+    return bool(enabled() and c["voice_hint"] and not (c["voice"] and c["ears"])
+                and now - float(st.get("voice_hint_at") or 0) >= VOICE_HINT_EVERY)
+
+
+def voice_hint():
+    """The tip that leads to voice setup. Nothing is installed by it."""
+    kit = _kit()
+    name = kit.pick_whisper()[0]
+    st = _load_state()
+    st["voice_hint_at"] = time.time()
+    _save_state(st)
+    _say(["I can talk and listen too, sir. All of it runs on this PC; no account "
+          "and nothing sent anywhere. Each step is yours to switch on:",
+          "/voice on: I speak with Windows' own voice (no download)",
+          f"/voice engine kokoro: a natural voice ({kit.mb(kit.kokoro_size())} download)",
+          f"/ears on: hold Right Ctrl and ask me out loud (Whisper {name}, "
+          f"{kit.mb(kit.ears_size(name))} download, sized for your CPU)",
+          "/voice nohint: don't show this tip again"],
+         head="tip: voice", done="only if you want it, sir")
+
+
+def _voice_hint_loop():
+    if _STOP.wait(VOICE_HINT_FIRST):
+        return
+    while True:
+        try:
+            if overwatch_auth.unlocked() and voice_hint_due():
+                voice_hint()
+        except Exception as e:
+            _log(f"voice tip skipped: {e!r}")
+        if _STOP.wait(6 * 3600):
+            return
+
+
 def _voice_cmd(cmd, arg):
     vv = _voice()
     if cmd == "mute":
         if arg and arg[0].lower() == "off":
             vv.unmute()
             return True, "voice unmuted"
-        vv.mute()
-        return True, "voice muted for 1 hour (/unmute to undo)"
+        if arg and arg[0].lower() == "1h":
+            vv.mute()
+            return True, "voice muted for 1 hour (/unmute to undo)"
+        return True, ("voice muted (/mute again unmutes)" if vv.toggle_mute()
+                      else "voice unmuted")
     if cmd == "unmute":
         vv.unmute()
         return True, "voice unmuted"
@@ -1542,9 +1730,17 @@ def _voice_cmd(cmd, arg):
     if sub == "off":
         _set_vcfg(voice=False)
         return True, "voice off. I shall keep my thoughts in writing, sir"
+    if sub in ("nohint", "hint"):
+        _set_vcfg(voice_hint=sub == "hint")
+        return True, ("tip off. /voice shows where things stand" if sub == "nohint"
+                      else "tip on: you'll see it again within a day or so")
     if sub == "on":
         _set_vcfg(voice=True)
         c = _vcfg()
+        if c["voice_engine"] == "kokoro" and not vv.kokoro_ready():
+            _kokoro_setup()
+            return True, ("voice on. Setting up Kokoro in the background (progress "
+                          "on my tab); Windows' own voice speaks meanwhile")
         if c["voice_engine"] == "piper" and c["voice_name"].startswith("en_") \
                 and not (vv.piper_installed() and vv.piper_model(c["voice_name"])):
             _voice_setup(c["voice_name"])
@@ -1559,10 +1755,18 @@ def _voice_cmd(cmd, arg):
         ok = vv.say("Good evening, sir. VIRGIL, at your service. The house is "
                     "in order.", _vcfg, overwatch_auth.unlocked, _log)
         return ok, ("speaking" if ok else "couldn't speak (locked or busy)")
-    if sub in ("engine",) and len(arg) > 1 and arg[1].lower() in ("auto", "piper", "sapi"):
+    if sub in ("engine",) and len(arg) > 1 and arg[1].lower() in VOICE_ENGINES:
         eng = arg[1].lower()
         _set_vcfg(voice_engine=eng)
         c = _vcfg()
+        if eng == "kokoro":                 # the ONLY way Kokoro gets installed
+            if not vv.KOKORO_RE.match(c["voice_name"]):
+                _set_vcfg(voice_name=vv.KOKORO_DEFAULT)
+            if not vv.kokoro_ready():
+                _kokoro_setup()
+                return True, (f"voice engine: kokoro. Setting it up in the background "
+                              f"({_kit().mb(_kit().kokoro_size())}, no account; progress "
+                              "on my tab); Windows' own voice speaks meanwhile")
         if eng == "piper":                  # the ONLY way Piper gets installed
             pname = c["voice_name"] if c["voice_name"].startswith("en_") else vv.PIPER_DEFAULT
             if not (vv.piper_installed() and vv.piper_model(pname)):
@@ -1606,6 +1810,9 @@ def _setup_lines():
                + f"  ({why})")
     out.append("Smaller cards: qwen3:4b (2.5 GB), qwen3:8b (5.2 GB), qwen3:14b "
                "(9.3 GB), gpt-oss:20b (14 GB). Any Ollama model name works.")
+    out.append("Voice (optional, local, no account): /voice on (Windows voice), "
+               "/voice engine kokoro (natural voice), /ears on (hold Right Ctrl to "
+               "talk). Now: " + _voice_status() + "; " + _ears().status())
     out.append(HELP)
     return out
 
@@ -1625,6 +1832,8 @@ def command(text):
         if cmd in ("setup", "help", "models"):
             _setup_card()
             return True, "setup shown on VIRGIL's tab"
+        if cmd == "ears":
+            return _ears_cmd(arg)
         if cmd in ("voice", "mute", "unmute"):
             return _voice_cmd(cmd, arg)
         if cmd == "butler":

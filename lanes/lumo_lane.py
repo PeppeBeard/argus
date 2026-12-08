@@ -350,6 +350,10 @@ function lrBuildChat(evs){
         var u2 = (pend[tid] || []).shift();
         if(u2){ u2.st = (e.ev === 'DONE') ? 'sent' : 'failed'; u2.detail = m[3]; u2.dts = e.ts; }
         else if(e.ev === 'ERROR') push(tid, {role:'sys', text:m[3], ts:e.ts, id:e.id});
+        if(tid === vid && e.ev === 'DONE'){   /* the mute chip follows VIRGIL's last word on it */
+          var vm = /^voice (un)?muted/.exec(m[3]);
+          if(vm) LR.vmute = !vm[1];
+        }
       }
     } else if(e.task === 'LUMO REPLY'){
       push('lumo', {role:'ai', who:'LUMO', text:e.msg, ts:e.ts, id:e.id, err:e.ev === 'ERROR'});
@@ -592,8 +596,10 @@ function lrRenderChat(){
          + '" onclick="lrPick(' + lrJs(t.id) + ')" title="' + lrAttr(t.offline ? t.label + ' is offline' : 'talk to ' + t.label) + '">'
          + lrEsc(t.label) + (n && t.id !== LR.tgt ? '<span class="lr-dot"></span>' : '') + '</button>';
   });
-  if(LR.tgt === 'local')   /* VIRGIL's voice: mute for an hour (no-op while voice is off) */
-    row += '<button class="lr-chip lr-mute" onclick="lrMute()" title="mute VIRGIL\'s voice for 1 hour (/unmute undoes it)">MUTE 1H</button>';
+  if(LR.tgt === 'local')   /* VIRGIL's voice: a mute toggle (no-op while voice is off) */
+    row += '<button class="lr-chip lr-mute' + (LR.vmute ? ' on' : '') + '" onclick="lrMute()" title="'
+         + (LR.vmute ? 'VIRGIL is muted: click to hear him again' : 'mute VIRGIL\'s voice until you click again')
+         + '. Hold Right Ctrl to talk to him.">' + (LR.vmute ? 'UNMUTE' : 'MUTE') + '</button>';
   lrRow(row);
   var inp = document.getElementById('up-in');
   if(inp) inp.placeholder = 'message ' + lrTargetLabel(LR.tgt) + ', Enter to send';
@@ -674,7 +680,7 @@ async function lrMute(){
   var a = lrApi(); if(!a || !a.uplink_send) return;
   try{
     var r = JSON.parse(await a.uplink_send('local', '/mute'));
-    upNote(r && r.ok ? 'voice muted for 1 hour' : ((r && (r.error || r.msg)) || 'refused'), !(r && r.ok));
+    upNote(r && r.ok ? (LR.vmute ? 'unmuting VIRGIL' : 'muting VIRGIL') : ((r && (r.error || r.msg)) || 'refused'), !(r && r.ok));
   }catch(e){ upNote('mute failed', true); }
   setTimeout(pollRail, 500);
 }

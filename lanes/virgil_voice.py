@@ -11,8 +11,15 @@ ENGINES (config.json "virgil": {"voice", "voice_name", "voice_engine"})
   sapi   Windows' built-in speech (System.Speech via PowerShell): zero
          download. Default: the best en-GB voice installed, a male one
          (Microsoft George) when present.
-  auto   Piper when it is installed and its voice is downloaded, else SAPI.
-         Never installs anything.
+  kokoro Kokoro-82M via kokoro-onnx (MIT; weights Apache-2.0), CPU only.
+         Opt-in: `/voice engine kokoro` fetches the hash-locked packages and
+         the model (~440 MB, no account) via virgil_speechkit into
+         %LOCALAPPDATA%\\Argus\\models\\kokoro, never the repo. Default voice:
+         bm_george (British male); any Kokoro voice name works (/voice
+         bf_emma). Plays through sounddevice, so a line can be cut off
+         mid-way (mute, or the push-to-talk key in virgil_ears.py).
+  auto   Kokoro, else Piper, when installed with their files present, else
+         SAPI. Never installs anything.
   DEFAULT is sapi. Piper is opt-in only: `/voice engine piper` sets it up in
   the background (pip install piper-tts, then the voice), progress on
   VIRGIL's tab; SAPI speaks meanwhile, and stays if the setup fails.
@@ -39,12 +46,17 @@ import time
 from pathlib import Path
 
 import argus_config as _cfg
+import virgil_speechkit as _kit
 
 VOICES = _cfg.HOME / "voices"
 PIPER_DEFAULT = "en_GB-alan-medium"
 SAPI_PREFER = ("Microsoft George", "Microsoft Hazel Desktop", "Microsoft Hazel",
                "Microsoft Susan")
-ENGINES = ("auto", "piper", "sapi")
+ENGINES = ("auto", "kokoro", "piper", "sapi")
+KOKORO_FILES = tuple(_kit.KOKORO)          # files + checksums: virgil_speechkit
+KOKORO_DEFAULT = "bm_george"
+KOKORO_RE = re.compile(r"^[abefhijpz][fm]_[a-z]{2,20}$")
+MUTE_FILE = _cfg.STATE_DIR / "virgil_voice.json"
 MAX_WAITING = 2
 SAY_CHARS = 260
 MUTE_SECS = 3600
@@ -56,6 +68,7 @@ _popen = subprocess.Popen
 _Q = queue.Queue()
 _S = {"thread": None, "muted_until": 0.0, "setup": None, "spoken": 0,
       "dropped": 0, "last_err": ""}
+_CUT = threading.Event()          # set = stop the line being spoken now
 
 
 # ------------------------------------------------------------------ text ---
@@ -90,6 +103,28 @@ def _ps():
 def piper_installed():
     return any(importlib.util.find_spec(m) is not None
                for m in ("piper_tts", "piper"))
+
+
+def kokoro_installed():
+    return importlib.util.find_spec("kokoro_onnx") is not None
+
+
+def kokoro_ready():
+    """Packages in and both files at their published size (sha256 is
+    checked once, at download: virgil_speechkit)."""
+    return _kit.kokoro_ready()
+
+
+def setup_kokoro(progress, log=print):
+    """Background, opt-in only (/voice engine kokoro): hash-locked packages,
+    then the two model files. SAPI speaks meanwhile and stays on failure."""
+    ok = _kit.setup("kokoro", progress, log=log)
+    _S["setup"] = "done" if ok else "failed"
+    if ok:
+        progress("Kokoro ready. From now on that's my voice, sir.")
+    else:
+        progress("Kokoro isn't ready; Windows' own voice stays meanwhile")
+    return ok
 
 
 def piper_model(name):
@@ -129,9 +164,14 @@ def best_sapi(voices=None):
 
 
 def engine_for(vc):
-    """('piper', model path) / ('sapi', voice name) / (None, why)."""
+    """('kokoro', voice) / ('piper', model path) / ('sapi', voice name) /
+    (None, why)."""
     eng = vc.get("voice_engine") if vc.get("voice_engine") in ENGINES else "sapi"
     name = str(vc.get("voice_name") or "")
+    if eng in ("auto", "kokoro") and kokoro_ready():
+        return "kokoro", (name if KOKORO_RE.match(name) else KOKORO_DEFAULT)
+    if KOKORO_RE.match(name):
+        name = ""                      # a Kokoro voice name means nothing to SAPI
     if eng in ("auto", "piper"):
         pname = name if name.startswith(("en_", "de_", "fr_", "es_", "it_", "nl_", "sv_")) \
             else PIPER_DEFAULT
@@ -185,9 +225,62 @@ def _speak_piper(model, text):
             pass
 
 
+def _sentences(text):
+    parts = [p.strip() for p in re.split(r"(?<=[.!?;:])\s+", text) if p.strip()]
+    return parts or [text]
+
+
+def _speak_kokoro(voice, text):
+    """Sentence by sentence: the next one is rendered while this one plays,
+    and _CUT stops it within ~30 ms."""
+    import sounddevice as sd
+    if _S.get("kokoro") is None:
+        from kokoro_onnx import Kokoro
+        _S["kokoro"] = Kokoro(str(_kit.KOKORO_DIR / KOKORO_FILES[0]),
+                              str(_kit.KOKORO_DIR / KOKORO_FILES[1]))
+    k = _S["kokoro"]
+    lang = "en-gb" if voice[:1] == "b" else "en-us"
+    sents = _sentences(text)
+    nxt = None
+    for i, sent in enumerate(sents):
+        if _CUT.is_set():
+            break
+        audio, sr = nxt if nxt else k.create(sent, voice=voice, speed=1.0, lang=lang)
+        nxt = None
+        sd.play(audio, sr)
+        if i + 1 < len(sents) and not _CUT.is_set():
+            nxt = k.create(sents[i + 1], voice=voice, speed=1.0, lang=lang)
+        end = time.time() + len(audio) / sr + 2
+        while time.time() < end and not _CUT.is_set():
+            if not sd.get_stream().active:
+                break
+            time.sleep(0.03)
+        if _CUT.is_set():
+            sd.stop()
+            break
+
+
+def stop_speaking():
+    """Cut the current line short (Kokoro; SAPI and Piper finish their line)
+    and drop the lines waiting behind it."""
+    _CUT.set()
+    with _Q.mutex:
+        _Q.queue.clear()
+        _Q.unfinished_tasks = 0
+        _Q.all_tasks_done.notify_all()
+    sd = sys.modules.get("sounddevice")
+    if sd:
+        try:
+            sd.stop()
+        except Exception:
+            pass
+
+
 def speak_now(engine, target, text):
     """Blocking. Overridable in tests."""
-    if engine == "piper":
+    if engine == "kokoro":
+        _speak_kokoro(target, text)
+    elif engine == "piper":
         _speak_piper(target, text)
     else:
         _speak_sapi(target, text)
@@ -207,6 +300,7 @@ def _worker(vcfg, unlocked, log):
             if not eng:
                 _S["last_err"] = target
                 continue
+            _CUT.clear()
             speak_now(eng, target, text)
             _S["spoken"] += 1
         except Exception as e:
@@ -237,20 +331,52 @@ def say(text, vcfg, unlocked, log=print):
     return True
 
 
+def _save_mute():
+    try:
+        import json
+        u = _S["muted_until"]
+        MUTE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        MUTE_FILE.write_text(json.dumps(
+            {"muted_until": "forever" if u == float("inf") else u}), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _load_mute():
+    try:
+        import json
+        u = json.loads(MUTE_FILE.read_text(encoding="utf-8")).get("muted_until", 0)
+        _S["muted_until"] = float("inf") if u == "forever" else float(u or 0)
+    except Exception:
+        pass
+
+
 def mute(secs=MUTE_SECS):
-    _S["muted_until"] = time.time() + secs
-    with _Q.mutex:
-        _Q.queue.clear()
-        _Q.unfinished_tasks = 0
-        _Q.all_tasks_done.notify_all()
+    """secs=None: muted until unmute() (the rail toggle). Survives a restart."""
+    _S["muted_until"] = float("inf") if secs is None else time.time() + secs
+    _save_mute()
+    stop_speaking()
 
 
 def unmute():
     _S["muted_until"] = 0.0
+    _save_mute()
+
+
+def toggle_mute():
+    """The rail's MUTE chip and /mute: flips muted <-> unmuted. True = muted now."""
+    if muted():
+        unmute()
+        return False
+    mute(None)
+    return True
 
 
 def muted():
     return time.time() < _S["muted_until"]
+
+
+_load_mute()
 
 
 # ------------------------------------------------------- first-time setup ---
