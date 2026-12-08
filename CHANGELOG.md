@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.5-alpha - 2026-12-08
+
+- Lane kit: write your own board tiles. new-lane.py scaffolds one, check-lane.py checks it, try-lane.py puts it on your board, and pull requests are checked automatically. No account needed (GitHub only to share a lane). Guide in docs/lanes.
+- Argus Pocket (optional, free Cloudflare account): a read-only phone view of your board. POCKET > SET UP deploys a small relay to your own account, phones pair by QR code, no home ports opened, no actions, personal data never leaves the PC.
+- VIRGIL's voice (optional, no account, all on your PC): /voice engine kokoro for a natural voice, /ears on for push-to-talk (hold Right Ctrl). Downloads only after you opt in, GPU when there's room, otherwise CPU. VIRGIL stays read-only.
+- The MUTE chip is now a toggle.
+
 ## v0.1.4-alpha hotfix 1 - 2026-12-06
 
 - Closing Argus with X now stays closed (only crashes relaunch).
