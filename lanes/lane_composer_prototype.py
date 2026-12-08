@@ -138,6 +138,7 @@ import lock_screen      # boot animation + login lock          # noqa: E402
 import lumo_uplink      # rail uplink: board -> Lumo / local AI # noqa: E402
 import board_resize     # drag-to-resize tiles / rail (+ reset)  # noqa: E402
 import board_reboot     # header REBOOT BOARD (via boot task)     # noqa: E402
+import pocket           # POCKET: optional phone view, off until set up # noqa: E402
 import fleet            # ADD + chooser: machines + user lanes      # noqa: E402
 import argus_taskbar    # taskbar eye: AUMID + window icon + relaunch # noqa: E402
 
@@ -1091,7 +1092,7 @@ window.addEventListener('error', function(ev){
 
 def build_static_js(lanes):
     parts = [HOST_JS, term_dock.TERM_JS, board_resize.JS, board_reboot.JS,
-             fleet.JS]
+             pocket.JS, fleet.JS]
     for lane in lanes.values():
         parts.append(lane.RENDER_JS)
     dispatch = "".join(
@@ -1108,6 +1109,7 @@ def compose(lanes):
            + "<style>" + term_dock.TERM_CSS + "</style>"
            + "<style>" + board_resize.CSS + "</style>"
            + "<style>" + board_reboot.CSS + "</style>"
+           + "<style>" + pocket.CSS + "</style>"
            + "<style>" + fleet.CSS + "</style>"
            + term_dock.head_assets()
            + "".join(f'<style id="style-{lid}">{l.CSS}</style>'
@@ -1511,7 +1513,8 @@ def _close_popout():
 
 
 class HostApi(term_dock.TermApi, lock_screen.AuthApi, lumo_uplink.UplinkApi,
-              board_resize.ResizeApi, board_reboot.RebootApi, fleet.FleetApi):
+              board_resize.ResizeApi, board_reboot.RebootApi, fleet.FleetApi,
+              pocket.PocketApi):
     def win_move_popout(self, dx, dy):
         """Move the popout window by physical pixel delta (JS-delta drag)."""
         import ctypes
@@ -2290,6 +2293,30 @@ def _focus_watch(get_hwnd):
         time.sleep(0.1)
 
 
+def _start_pocket():
+    """ARGUS POCKET (optional phone view). Its thread idles until the user
+    runs POCKET -> SET UP; a failure here never stops the board."""
+    def snap():
+        with LOCK:
+            return dict(SNAPSHOT)
+
+    def warn():          # lane -> sev of the rulebook alarms active right now
+        rules = {r["id"]: r for r in _rules()}
+        out = {}
+        for rid in list(_round_state["active"]):
+            r = rules.get(rid)
+            if r:
+                out[r["lane"]] = ("error" if "error" in (r["sev"], out.get(r["lane"]))
+                                  else "warn")
+        return out
+    try:
+        pocket.configure(log=blog, snapshot=snap, lanes=lambda: dict(INSTALLED),
+                         active_alarms=warn, boot_ts=BOOT_TS)
+        pocket.start()
+    except Exception as e:
+        blog(f"pocket: NOT started: {e!r}")
+
+
 def main():
     global INSTALLED, _LIVE_BOARD
     _LIVE_BOARD = True     # real board: rounds journal + rail + toast
@@ -2325,6 +2352,7 @@ def main():
     threading.Thread(target=host_loop, daemon=True).start()
     threading.Thread(target=_round_loop, daemon=True).start()
     threading.Thread(target=_sentry_loop, daemon=True).start()
+    _start_pocket()
 
     api = HostApi()
     global _WIN

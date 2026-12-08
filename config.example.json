@@ -41,6 +41,7 @@
   "portfolio": [],
   "market": {"base": "SEK"},
   "virgil": {"enabled": false, "model": "", "device": "auto", "ollama_url": ""},
+  "pocket": {"enabled": false, "url": "", "interval_s": 300},
   "hud_dir": "",
   "terminal_cwd": ""
 }

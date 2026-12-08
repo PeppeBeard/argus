@@ -1,0 +1,15 @@
+{
+  // Argus Pocket Worker. TEMPLATE: the board's guided setup
+  // (lanes\pocket_setup.py) fills in the name and the KV id and writes the
+  // result to %APPDATA%\Argus\pocket\wrangler.jsonc. Never commit a filled copy.
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "__WORKER_NAME__",
+  "main": "__MAIN__",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "observability": { "enabled": false },
+  "kv_namespaces": [
+    { "binding": "POCKET", "id": "__KV_ID__" }
+  ]
+  // Secret (set by setup through stdin): PUSH_TOKEN
+}

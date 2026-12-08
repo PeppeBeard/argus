@@ -146,6 +146,20 @@ you log in.
 - **REBOOT BOARD** (header, two clicks) restarts Argus itself. **CONSOLE** shows the
   board's log, and **SAVE LOG** writes it to a file for bug reports.
 
+## Optional add-ons
+
+The board does everything above with no outside account. These add-ons need
+one. They stay off until you set them up, and the board tells you once that
+they exist.
+
+| Add-on | What it gives you | Needs | Set up |
+|---|---|---|---|
+| **Argus Pocket** | A read-only phone view: tile health, alarms, VIRGIL's latest take, uptime. Add it to your home screen. | A free Cloudflare account and Node.js | **POCKET** (header) > **SET UP** |
+
+Pocket opens no port at home: the board pushes a small, scrubbed snapshot to a
+relay in *your own* Cloudflare account. It never sends IPs, MACs, account names,
+drive serials or market data. More in [docs/POCKET.md](docs/POCKET.md).
+
 ## Configure
 
 Everything personal lives in `%APPDATA%\Argus`, outside the app folder and never

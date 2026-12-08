@@ -17,6 +17,7 @@ Run it again any time to add or change a machine.
 """
 import ipaddress
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -232,6 +233,24 @@ def main():
     C.CONFIG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     say(f"\nWrote {C.CONFIG_FILE}")
     say("Advanced options (portfolio, NAS drives, share drive): see config.example.json.")
+    setup_pocket()
+
+
+def setup_pocket():
+    """Optional add-on that needs an outside account: offered, never required.
+    Runs after config.json is written (it edits the file itself)."""
+    import pocket
+    if pocket.set_up():
+        say("\nArgus Pocket (phone view) is already set up.")
+        return
+    say("\n== Argus Pocket (optional) ==")
+    say("A read-only phone view of this board: tile health, alarms, VIRGIL's latest take.")
+    say("It needs a free Cloudflare account. You can also set it up later from the")
+    say("board: POCKET > SET UP.")
+    if yes("Set up Argus Pocket now?", False):
+        import pocket_setup
+        os.environ["ARGUS_POCKET_NOWAIT"] = "1"
+        pocket_setup.main([])
 
 
 if __name__ == "__main__":

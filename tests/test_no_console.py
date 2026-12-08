@@ -9,7 +9,8 @@ LANES = Path(__file__).resolve().parent.parent / "lanes"
 SPAWN = {"run", "Popen", "call", "check_call", "check_output"}
 NOWIN = ("NO_WINDOW", "NOWIN", "0x08000000", "0x8000000", "134217728")
 # deliberate visible windows (the owner has to type into them)
-ALLOWED = {("fleet.py", "_NEWCON")}       # copy-SSH-key prompt asks for a password
+ALLOWED = {("fleet.py", "_NEWCON"),       # copy-SSH-key prompt asks for a password
+           ("pocket_setup.py", "_IN_TAB")}  # runs in the board's terminal tab, shares its console
 DEV_ONLY = {"_gate.py"}                    # release preflight tool, not run by the board
 
 

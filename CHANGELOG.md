@@ -4,6 +4,11 @@
 
 - Lane kit: write your own board tiles. `scripts/new-lane.py` scaffolds a lane from `lanes/_template`, `scripts/check-lane.py` checks it (manifest, permissions, lock, hot-reload-safe JS, no hard-coded hosts, privacy scan), `scripts/try-lane.py` puts it on your own board, and CI runs the checker on pull requests. No account needed. GitHub is only for sharing a lane. Guide, manifest schema and trust model live in `docs/lanes`.
 - COUNTDOWN sample lane (days left until dates in `lane_settings`). It is not in the install list yet.
+- Argus Pocket (optional): a read-only phone view of your board, showing tile health, alarms, VIRGIL's latest take and uptime.
+  - It needs a free Cloudflare account. **POCKET > SET UP** walks you through it in a board terminal tab and deploys a small relay to *your own* account.
+  - Pair a phone by scanning a QR code, then add the page to your home screen. Each phone has its own token, and you can revoke one at any time.
+  - It opens no home ports and has no actions. IPs, MACs, account names, serials and market data never leave the PC.
+  - The board shows a one-time notice about Pocket (SET UP / LATER / NO THANKS), and `argus_setup.py` offers it at the end.
 
 ## v0.1.4-alpha hotfix 1 - 2026-12-06
 
