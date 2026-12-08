@@ -171,18 +171,6 @@ in git: `config.json`, logs, board state and the login file. Start from
   (your SSH key, or one held by `ssh-agent`).
 - **virgil** holds VIRGIL's model and where he runs (the `/` commands write it for you).
 
-## Feedback
-
-Bugs and ideas go in [GitHub Issues](https://github.com/PeppeBeard/argus/issues).
-When something breaks, **SAVE LOG** from the CONSOLE tab helps a lot. Read it               
-before you attach it, because it can name your machines.
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/Z2N52BVFOC)
-
-## License
-
-MIT, see [LICENSE](LICENSE). The vendored xterm.js files in `lanes/vendor` keep
-their own MIT licenses.
 ## Write a lane
 
 Lanes (board tiles) are two files: a Python module and a small manifest.
@@ -196,3 +184,15 @@ account. Start with the
 [trust model](docs/lanes/TRUST.md). Community lanes reach users only after
 review, inside a normal Argus update. Argus never installs lanes from a URL.
 
+## Feedback
+
+Bugs and ideas go in [GitHub Issues](https://github.com/PeppeBeard/argus/issues).
+When something breaks, **SAVE LOG** from the CONSOLE tab helps a lot. Read it               
+before you attach it, because it can name your machines.
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/Z2N52BVFOC)
+
+## License
+
+MIT, see [LICENSE](LICENSE). The vendored xterm.js files in `lanes/vendor` keep
+their own MIT licenses.
