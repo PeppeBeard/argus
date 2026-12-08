@@ -1,20 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Lane kit: write your own board tiles. `scripts/new-lane.py` scaffolds a lane from `lanes/_template`, `scripts/check-lane.py` checks it (manifest, permissions, lock, hot-reload-safe JS, no hard-coded hosts, privacy scan), `scripts/try-lane.py` puts it on your own board, and CI runs the checker on pull requests. No account needed. GitHub is only for sharing a lane. Guide, manifest schema and trust model live in `docs/lanes`.
-- COUNTDOWN sample lane (days left until dates in `lane_settings`). It is not in the install list yet.
-- Argus Pocket (optional): a read-only phone view of your board, showing tile health, alarms, VIRGIL's latest take and uptime.
-  - It needs a free Cloudflare account. **POCKET > SET UP** walks you through it in a board terminal tab and deploys a small relay to *your own* account.
-  - Pair a phone by scanning a QR code, then add the page to your home screen. Each phone has its own token, and you can revoke one at any time.
-  - It opens no home ports and has no actions. IPs, MACs, account names, serials and market data never leave the PC.
-  - The board shows a one-time notice about Pocket (SET UP / LATER / NO THANKS), and `argus_setup.py` offers it at the end.
-- VIRGIL's voice (optional, no account, all on your PC): `/voice engine kokoro` gives him a natural voice, and `/ears on` adds push-to-talk (hold Right Ctrl, ask, let go).
-  - Set up from VIRGIL's chat: hash-locked packages and checksum-pinned models download only after you opt in. A dismissable tip points to it.
-  - Speech-to-text uses the GPU only when there's VRAM to spare next to VIRGIL's model, otherwise the CPU. The mic is open only while you hold the key.
-  - Key, mic, Whisper size and voice are set from chat. The MUTE chip is now a toggle.
-  - VIRGIL stays read-only: a spoken question can never become a command.
-
 ## v0.1.4-alpha hotfix 1 - 2026-12-06
 
 - Closing Argus with X now stays closed (only crashes relaunch).
